@@ -1,0 +1,36 @@
+{
+  "name": "cics-connect",
+  "version": "1.0.0",
+  "private": true,
+  "description": "CICS Connect - Merchandise + Network management system for the College of Information and Computing Sciences (IT 314 final project)",
+  "type": "module",
+  "main": "server/index.js",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node server/index.js",
+    "dev": "node --watch server/index.js",
+    "seed": "node database/seed.js",
+    "seed:catalog": "node database/seed.js --catalog-only",
+    "reset": "node database/reset.js",
+    "db:migrate": "node database/migrate.js",
+    "db:migrate:sqlite-to-pg": "node database/migrate-sqlite-to-postgres.js",
+    "db:check": "node database/check.js",
+    "create-admin": "node database/create-admin.js",
+    "test": "node tests/api.test.js",
+    "test:migration": "node tests/migration.test.js",
+    "test:setup": "node tests/setup.test.js",
+    "test:browser": "node tests/browser/ui.test.mjs && node tests/browser/interaction.test.mjs && node tests/browser/selection-workflow.mjs && node tests/browser/qa-test.mjs && node tests/browser/role-switch-test.mjs && node tests/browser/cart-lines-test.mjs && node tests/browser/notif-audit.mjs && node tests/browser/password-reset.mjs",
+    "test:postgres": "node tests/postgres.test.js"
+  },
+  "dependencies": {
+    "bcryptjs": "^3.0.2",
+    "better-sqlite3": "^12.4.1",
+    "express": "^5.1.0",
+    "pg": "^8.23.1"
+  },
+  "devDependencies": {
+    "playwright": "^1.65.1"
+  }
+}

@@ -1,0 +1,274 @@
+import { api, auth } from '../api.js';
+import { esc, fmtMoney, iconSvg, loadingBlock, errorBlock, emptyState, mediaMarkup, toast } from '../dom.js';
+import { studentLayout, wireLayoutEvents, refreshCartBadge } from '../layouts.js';
+import { navigate } from '../router.js';
+
+function stepsMarkup(active) {
+  const steps = [
+    { key: 'cart', label: 'Cart' },
+    { key: 'details', label: 'Details' },
+    { key: 'confirmation', label: 'Confirmation' },
+  ];
+  const activeIndex = steps.findIndex((s) => s.key === active);
+  return `<div class="steps">
+    ${steps.map((step, index) => `
+      <div class="step ${index < activeIndex ? 'is-done' : index === activeIndex ? 'is-active' : ''}">
+        <span class="step__num">${index < activeIndex ? '✓' : index + 1}</span>
+        <span>${step.label}</span>
+      </div>
+      ${index < steps.length - 1 ? '<span class="step__line"></span>' : ''}`).join('')}
+  </div>`;
+}
+
+export async function cartPage({ outlet }) {
+  outlet.innerHTML = studentLayout(`
+    <div class="container" style="padding:22px 24px 48px;">
+      ${stepsMarkup('cart')}
+      <div id="cart-body">${loadingBlock('Loading your cart…')}</div>
+    </div>`);
+  wireLayoutEvents(outlet);
+
+  const body = outlet.querySelector('#cart-body');
+  const user = auth.user;
+  let cart = null;
+  let locations = [];
+  let stage = 'cart';
+
+  async function load() {
+    try {
+      [cart, locations] = await Promise.all([api.get('/cart'), api.get('/pickup-locations')]);
+      refreshCartBadge(outlet);
+      render();
+    } catch (err) {
+      body.innerHTML = errorBlock(err.message);
+    }
+  }
+
+  function render() {
+    if (!cart.items.length && stage === 'cart') {
+      body.innerHTML = emptyState({
+        icon: 'cart',
+        title: 'Your cart is empty',
+        message: 'Browse the merchandise catalog and add items from INTESS, ACCESS, JPCS, or the Student Council.',
+        action: '<a class="btn btn--primary" href="/catalog" data-link>Browse catalog</a>',
+      });
+      return;
+    }
+
+    if (stage === 'cart') renderCartStage();
+    else renderDetailsStage();
+  }
+
+  function renderCartStage() {
+    body.innerHTML = `
+      <div class="cart-layout">
+        <div>
+          <div class="card">
+            <div class="card__head">
+              <div>
+                <div class="card__title">Shopping cart</div>
+                <div class="card__sub">${cart.itemCount} item${cart.itemCount === 1 ? '' : 's'}</div>
+              </div>
+            </div>
+            <div class="card__body" style="padding-top:0;padding-bottom:8px">
+              ${cart.items.map((item) => `
+                <div class="cart-item" data-item="${item.id}">
+                  <div class="cart-item__media">${mediaMarkup(item)}</div>
+                  <div class="cart-item__info">
+                    <div class="cart-item__name">${esc(item.name)}</div>
+                    <div class="cart-item__variant">${esc(item.variantLabel)} · ${esc(item.organization.code)}</div>
+                    <div class="cart-item__controls">
+                      <div class="qty-stepper">
+                        <button data-cart-qty="-1" ${item.quantity <= 1 ? 'disabled' : ''} aria-label="Decrease">−</button>
+                        <span class="qty-stepper__value">${item.quantity}</span>
+                        <button data-cart-qty="1" ${item.quantity >= item.stock ? 'disabled' : ''} aria-label="Increase">+</button>
+                      </div>
+                      <button class="cart-remove" data-remove>Remove</button>
+                    </div>
+                  </div>
+                  <div class="cart-item__right">
+                    <span class="cart-item__price">${fmtMoney(item.lineTotal)}</span>
+                    <span class="tiny muted">${fmtMoney(item.unitPrice)} each</span>
+                  </div>
+                </div>`).join('')}
+            </div>
+            <div class="pagination" style="justify-content:space-between">
+              <a class="link-btn" href="/catalog" data-link>← Continue shopping</a>
+              <span class="strong">Subtotal ${fmtMoney(cart.subtotal)}</span>
+            </div>
+          </div>
+        </div>
+
+        <aside>
+          <div class="card"><div class="card__head"><div class="card__title">Order summary</div></div>
+            <div class="card__body">
+              <div class="summary-list">
+                <div class="summary-row"><span>Items (${cart.itemCount})</span><span>${fmtMoney(cart.subtotal)}</span></div>
+                <div class="summary-row"><span>Discount</span><span>${cart.discount ? `− ${fmtMoney(cart.discount)}` : '₱0'}</span></div>
+                <div class="summary-row"><span>Pickup</span><span class="summary-row--free">Free</span></div>
+                <div class="summary-row summary-row--total"><span>Total</span><span>${fmtMoney(cart.total)}</span></div>
+              </div>
+              <button class="btn btn--primary btn--block" id="continue-order" style="margin-top:16px">
+                Continue Order
+              </button>
+              <p class="tiny muted center" style="margin-top:10px">Pay at pickup — cash accepted at the counter.</p>
+            </div>
+          </div>
+        </aside>
+      </div>`;
+
+    wireCartStage();
+  }
+
+  function wireCartStage() {
+    body.querySelectorAll('[data-item]').forEach((row) => {
+      const itemId = Number(row.dataset.item);
+      const item = cart.items.find((i) => i.id === itemId);
+
+      row.querySelectorAll('[data-cart-qty]').forEach((button) => {
+        button.addEventListener('click', async () => {
+          const next = item.quantity + Number(button.dataset.cartQty);
+          if (next < 1) return;
+          try {
+            cart = await api.patch(`/cart/items/${itemId}`, { quantity: next });
+            refreshCartBadge(outlet);
+            render();
+          } catch (err) {
+            toast(err.message, 'error');
+          }
+        });
+      });
+
+      row.querySelector('[data-remove]').addEventListener('click', async () => {
+        try {
+          cart = await api.delete(`/cart/items/${itemId}`);
+          toast('Item removed from cart.', 'success');
+          refreshCartBadge(outlet);
+          render();
+        } catch (err) {
+          toast(err.message, 'error');
+        }
+      });
+    });
+
+    body.querySelector('#continue-order').addEventListener('click', () => {
+      stage = 'details';
+      render();
+    });
+  }
+
+  function renderDetailsStage() {
+    const defaultLocation = locations[0]?.id;
+    body.innerHTML = `
+      <div class="cart-layout">
+        <div>
+          <div class="card" style="margin-bottom:16px">
+            <div class="card__head"><div class="card__title">Student &amp; contact details</div></div>
+            <div class="card__body">
+              <form id="checkout-form" novalidate>
+                <div class="form-row">
+                  <div class="field">
+                    <label class="field__label" for="contactName">Student name</label>
+                    <input class="input" id="contactName" value="${esc(user?.fullName ?? '')}" required />
+                  </div>
+                  <div class="field">
+                    <label class="field__label" for="studentId">Student ID</label>
+                    <input class="input" id="studentId" value="${esc(user?.studentId ?? '')}" readonly
+                           style="background:var(--bg-subtle)" />
+                  </div>
+                </div>
+                <div class="form-row">
+                  <div class="field">
+                    <label class="field__label" for="contactEmail">CICS email</label>
+                    <input class="input" id="contactEmail" type="email" value="${esc(user?.email ?? '')}" required />
+                  </div>
+                  <div class="field">
+                    <label class="field__label" for="contactMobile">Mobile number</label>
+                    <input class="input" id="contactMobile" value="${esc(user?.mobileNumber ?? '')}"
+                           placeholder="+63 917 000 0000" required />
+                  </div>
+                </div>
+                <div class="alert alert--info" style="margin-bottom:0">
+                  ${iconSvg('shield')}<span>Your student ID is verified at the pickup counter before release.</span>
+                </div>
+              </form>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card__head"><div class="card__title">Pickup location</div></div>
+            <div class="card__body">
+              <div class="pickup-options">
+                ${locations.map((loc, index) => `
+                  <button type="button" class="pickup-option ${loc.id === defaultLocation ? 'is-active' : ''}"
+                    data-location="${loc.id}">
+                    <span class="pickup-option__name">${esc(loc.name)}</span>
+                    <span class="pickup-option__meta">${esc(loc.building)} · ${esc(loc.room)}</span>
+                    <span class="pickup-option__meta">${esc(loc.openHours)}</span>
+                  </button>`).join('')}
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <aside>
+          <div class="card"><div class="card__head"><div class="card__title">Order summary</div></div>
+            <div class="card__body">
+              <div class="summary-list">
+                ${cart.items.map((i) => `<div class="summary-row">
+                  <span>${i.quantity} × ${esc(i.name)}</span><span>${fmtMoney(i.lineTotal)}</span></div>`).join('')}
+                <div class="summary-row summary-row--total"><span>Total</span><span>${fmtMoney(cart.total)}</span></div>
+              </div>
+              <button class="btn btn--primary btn--block" id="place-order" style="margin-top:16px">
+                Place order
+              </button>
+              <button class="btn btn--ghost btn--block" id="back-to-cart" style="margin-top:8px">Back to cart</button>
+              <p class="tiny muted center" style="margin-top:10px">Pay at pickup — cash accepted at the counter.</p>
+            </div>
+          </div>
+        </aside>
+      </div>`;
+
+    let selectedLocation = defaultLocation;
+
+    body.querySelectorAll('[data-location]').forEach((button) => {
+      button.addEventListener('click', () => {
+        body.querySelectorAll('[data-location]').forEach((b) => b.classList.remove('is-active'));
+        button.classList.add('is-active');
+        selectedLocation = Number(button.dataset.location);
+      });
+    });
+
+    body.querySelector('#back-to-cart').addEventListener('click', () => { stage = 'cart'; render(); });
+
+    body.querySelector('#place-order').addEventListener('click', async (event) => {
+      const form = body.querySelector('#checkout-form');
+      const button = event.currentTarget;
+      button.disabled = true;
+      button.textContent = 'Placing order…';
+
+      try {
+        const order = await api.post('/orders', {
+          pickupLocationId: selectedLocation,
+          contactName: body.querySelector('#contactName').value.trim(),
+          contactEmail: body.querySelector('#contactEmail').value.trim(),
+          contactMobile: body.querySelector('#contactMobile').value.trim(),
+        });
+        toast(`Order ${order.orderCode} placed!`, 'success');
+        refreshCartBadge(outlet);
+        navigate(`/orders/${order.orderCode}?placed=1`);
+      } catch (err) {
+        if (err.fields) {
+          const first = Object.keys(err.fields)[0];
+          body.querySelector(`#${first}`)?.classList.add('is-invalid');
+        }
+        body.querySelector('#checkout-form').insertAdjacentHTML('afterbegin',
+          `<div class="alert alert--error">${iconSvg('alert')}<span>${esc(err.message)}</span></div>`);
+        button.disabled = false;
+        button.textContent = 'Place order';
+      }
+    });
+  }
+
+  load();
+}

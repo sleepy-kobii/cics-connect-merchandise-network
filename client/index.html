@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="description" content="CICS Connect — campus merchandise ordering and network management for the College of Information and Computing Sciences." />
+  <meta name="theme-color" content="#0b1220" />
+  <title>CICS Connect</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%232563eb'/%3E%3Ctext x='16' y='21' font-family='Arial' font-size='13' font-weight='bold' fill='white' text-anchor='middle'%3ECC%3C/text%3E%3C/svg%3E" />
+  <!-- v= is bumped whenever these files change. The app ships unbundled, so
+       filenames never change; the query string is what forces a browser holding
+       an older copy to fetch the new one instead of reusing its cache. -->
+  <link rel="stylesheet" href="/styles/tokens.css?v=e75cf616" />
+  <link rel="stylesheet" href="/styles/app.css?v=e75cf616" />
+</head>
+<body>
+  <div id="app">
+    <div class="loading-block" style="min-height:100vh">
+      <div class="spinner"></div>
+      <span>Loading CICS Connect…</span>
+    </div>
+  </div>
+  <noscript>
+    <div style="padding:40px;font-family:Arial;text-align:center">
+      <h1>CICS Connect requires JavaScript</h1>
+      <p>Please enable JavaScript in your browser to use the merchandise and network management system.</p>
+    </div>
+  </noscript>
+  <script type="module" src="/js/app.js?v=e75cf616"></script>
+</body>
+</html>

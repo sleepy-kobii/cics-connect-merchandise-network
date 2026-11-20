@@ -1,0 +1,29 @@
+# Dependencies
+node_modules/
+
+# Local database files (never committed — production lives in Supabase)
+data/
+*.db
+*.db-wal
+*.db-shm
+
+# Environment / secrets
+.env
+.env.local
+.env.*.local
+
+# Logs and OS cruft
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db
+
+# Test and tool output
+coverage/
+.vercel
+shots/
+tests/screenshots/
+
+# Local scratch copies of the source tree
+.backup/
+*.bak

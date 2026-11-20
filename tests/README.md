@@ -1,0 +1,108 @@
+# Tests
+
+Four layers. Everything runs against a **live server**; the browser suites read
+`BASE_URL` (default `http://localhost:3000`), so they can be pointed at any port.
+
+| File | What it does | Runtime | Result |
+|---|---|---|---|
+| `api.test.js` | 117 backend checks over HTTP (auth, RBAC, catalog, cart, orders, admin, error handling) | ~2 s | 117 passed |
+| `setup.test.js` | 52 checks for first-run setup against a scratch PostgreSQL database it creates and drops | ~3 s | 52 passed |
+| `migration.test.js` | 22 checks comparing the SQLite and PostgreSQL schemas | ~2 s | 22 passed |
+| `browser/` | Playwright suites — every screen, real user journeys, and per-feature regressions | 1–3 min | see below |
+
+## Running
+
+```bash
+# Terminal 1
+npm start
+
+# Terminal 2
+npm test                 # backend API
+npm run test:setup       # needs PostgreSQL
+npm run test:migration   # needs PostgreSQL
+npm run test:browser     # needs playwright + chromium
+```
+
+A single browser suite:
+
+```bash
+BASE_URL=http://localhost:4100 node tests/browser/cart-lines-test.mjs
+```
+
+## The browser suites
+
+All of them live in `browser/` and import `browser/_support.mjs`, which resolves
+the project root, the screenshot directory and the database path from the
+support file's own location. That is deliberate: these suites used to sit in the
+project root and hardcode paths like `'shots/foo.png'`, so moving them broke
+them silently. Now they behave the same from any working directory.
+
+| Suite | What it proves |
+|---|---|
+| `ui.test.mjs` | All screens render for student and admin; fails on console error, failed request, error alert, or mobile overflow |
+| `interaction.test.mjs` | 36 journeys: search → cart → checkout → tracking, admin workflows, RBAC denials |
+| `selection-workflow.mjs` | The full add-to-cart workflow: modal opens, nothing added until Confirm, size and colour selection, one-size products, quantity limits, live subtotal, out-of-stock options, merge vs separate lines, checkout preservation, and backend rejection of invalid input (54 checks) |
+| `role-switch-test.mjs` | The login role selector: geometry, keyboard support, exactly three roles |
+| `cart-lines-test.mjs` | Same product + size merges; a different size stays a separate line |
+| `qa-test.mjs` | The add-to-cart modal: image, price, description, real sizes, stepper, subtotal, Cancel/Confirm |
+| `password-reset.mjs` | The two real recovery paths (self-service change, superadmin reset) and the guest page's honest "no email reset" state; also proves a reset revokes sessions and that admins cannot reset anyone |
+| `notif-*.mjs` | Notification badge, empty state, mark-all-read |
+| remaining suites | Focused regressions: role gates, topology, responsive layout, empty states, image upload |
+
+### Order matters: these suites are stateful
+
+Several suites write to `data/cics-connect.db` — they add to the cart, place
+orders and reset passwords. Running them twice without reseeding produces
+failures that look like regressions but are leftover state (a cart that already
+holds the hoodie makes the "cut quantity from 1" assertion impossible).
+
+Run `npm run seed --fresh` before a full pass, or start each suite from a clean
+seed. That is also why `selection-workflow` and `password-reset` restore what they
+touch where they can.
+
+### PostgreSQL
+
+`tests/postgres.test.js` runs against a real PostgreSQL server and covers what
+SQLite cannot: two concurrent checkouts computing the same order code, and
+transaction rollback on a refused checkout. It is skipped when no PostgreSQL
+`DATABASE_URL` is set.
+
+```bash
+DATABASE_URL=postgresql://user@host:5432/scratch?sslmode=disable npm run test:postgres
+```
+
+Point it at a scratch database. It restocks variants and deletes cart rows.
+
+Two suites need extra setup:
+
+- `qa-upload.mjs` needs a working storage endpoint. It does **not** need a real
+  Supabase project: set `SUPABASE_URL` to any server implementing the object
+  API and `SUPABASE_SERVICE_ROLE_KEY` to the key it expects. With the variables
+  unset it still runs, but upload itself correctly answers 503 and the two
+  upload assertions fail — that is the app behaving as designed, so point it at
+  a stub rather than reading those failures as a regression.
+- The `notif-*` suites need the development accounts, which `npm run seed`
+  creates. They also read and write `data/cics-connect.db` directly, so start
+  the server on that same file or `setUnread()` seeds a database nobody reads.
+
+## Playwright
+
+A **dev-only** dependency, declared in `devDependencies`. It is not needed to run
+the application:
+
+```bash
+npm install
+npx playwright install chromium
+```
+
+## Important
+
+- `api.test.js` and `interaction.test.mjs` **mutate data**. Run `npm run reset`
+  with the server stopped afterwards to restore the demo dataset.
+- `ui.test.mjs` writes screenshots to `tests/screenshots/` for visual review.
+- The interaction suite whitelists a 422 and a 403 — deliberate negative-path
+  assertions (validation and RBAC), not defects.
+- The UI suite fails if a page renders an error alert or an exception message as
+  its content, so a silently broken page cannot pass.
+- Seeding through `DB_PATH` is safe: `--fresh` deletes the database the app is
+  actually configured to use, not a hardcoded path.
