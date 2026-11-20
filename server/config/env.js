@@ -51,7 +51,7 @@ export const config = {
    * deployment setting, and a typo in an env var should not be able to mint a
    * second privileged account.
    */
-  setupEmail: read(process.env, 'SETUP_EMAIL', 'superadmincics@g.batstate-u.edu.ph').toLowerCase(),
+  setupEmail: read(process.env, 'SETUP_EMAIL', 'superadmin@cics.edu.ph').toLowerCase(),
 
   /**
    * Extra origins allowed to call the API from a browser. Empty by default:

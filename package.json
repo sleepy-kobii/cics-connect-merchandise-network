@@ -9,8 +9,8 @@
     "node": ">=20"
   },
   "scripts": {
-    "start": "node server/index.js",
-    "dev": "node --watch server/index.js",
+   "start": "node -r dotenv/config server/index.js",
+"dev": "node -r dotenv/config --watch server/index.js",
     "seed": "node database/seed.js",
     "seed:catalog": "node database/seed.js --catalog-only",
     "reset": "node database/reset.js",
@@ -27,6 +27,7 @@
   "dependencies": {
     "bcryptjs": "^3.0.2",
     "better-sqlite3": "^12.4.1",
+    "dotenv": "^18.0.10",
     "express": "^5.1.0",
     "pg": "^8.23.1"
   },
