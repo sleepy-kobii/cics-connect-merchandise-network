@@ -1,11 +1,19 @@
+
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "framework": null,
   "functions": {
-    "app.js": {
-      "maxDuration": 10
+    "api/index.js": {
+      "maxDuration": 30,
+      "includeFiles": "{client/**,database/schema.postgres.sql}"
     }
   },
+  "rewrites": [
+    {
+      "source": "/(.*)",
+      "destination": "/api"
+    }
+  ],
   "headers": [
     {
       "source": "/assets/(.*)",
