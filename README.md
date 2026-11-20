@@ -501,3 +501,5 @@ topology rendering, empty states, and modal behaviour were confirmed visually.
 ## 13. Credits
 
 Course: **IT 314**. Interface based on the provided Figma file. Sample data, organization names, and network figures are fictional and for demonstration only.
+#   c i c s - c o n n e c t - m e r c h a n d i s e - n e t w o r k  
+ 
