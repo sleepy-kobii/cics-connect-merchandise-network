@@ -75,7 +75,8 @@ export function assertValidImage(buffer, declaredType) {
       { image: 'Unsupported file type.' },
     );
   }
-  if (declaredType && declaredType !== actual) {
+  const normalizedDeclaredType = String(declaredType ?? '').split(';')[0].trim().toLowerCase();
+  if (normalizedDeclaredType && normalizedDeclaredType !== actual) {
     throw ApiError.unprocessable(
       'The file contents do not match its declared type.',
       { image: 'File type mismatch.' },
@@ -91,6 +92,7 @@ export function assertValidImage(buffer, declaredType) {
  * overwrite each other and a filename can never influence the storage path.
  */
 export async function uploadProductImage(buffer, declaredType) {
+  const { mimeType, extension } = assertValidImage(buffer, declaredType);
   if (!isStorageConfigured()) {
     throw new ApiError(
       503,
@@ -99,22 +101,29 @@ export async function uploadProductImage(buffer, declaredType) {
     );
   }
 
-  const { mimeType, extension } = assertValidImage(buffer, declaredType);
   const key = `${randomUUID()}.${extension}`;
   const base = config.supabaseUrl.replace(/\/+$/, '');
   const url = `${base}/storage/v1/object/${config.supabaseStorageBucket}/${key}`;
 
-  const response = await fetch(url, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${config.supabaseServiceKey}`,
-      'Content-Type': mimeType,
-      // Overwriting is not wanted; a collision means a bug, not a race to resolve.
-      'x-upsert': 'false',
-      'cache-control': 'public, max-age=31536000, immutable',
-    },
-    body: buffer,
-  });
+  let response;
+  try {
+    response = await fetch(url, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${config.supabaseServiceKey}`,
+        apikey: config.supabaseServiceKey,
+        'Content-Type': mimeType,
+        // Overwriting is not wanted; a collision means a bug, not a race to resolve.
+        'x-upsert': 'false',
+        'cache-control': 'public, max-age=31536000, immutable',
+      },
+      body: buffer,
+      signal: AbortSignal.timeout(15_000),
+    });
+  } catch (err) {
+    console.error('[storage] upload request failed', err.message);
+    throw new ApiError(502, 'IMAGE_UPLOAD_FAILED', 'The image could not be stored. Please try again.');
+  }
 
   if (!response.ok) {
     const detail = await response.text().catch(() => '');
@@ -144,7 +153,11 @@ export async function deleteProductImage(publicUrl) {
   const base = config.supabaseUrl.replace(/\/+$/, '');
   const response = await fetch(`${base}/storage/v1/object/${config.supabaseStorageBucket}/${key}`, {
     method: 'DELETE',
-    headers: { Authorization: `Bearer ${config.supabaseServiceKey}` },
+    headers: {
+      Authorization: `Bearer ${config.supabaseServiceKey}`,
+      apikey: config.supabaseServiceKey,
+    },
+    signal: AbortSignal.timeout(15_000),
   }).catch(() => null);
 
   if (!response?.ok) {

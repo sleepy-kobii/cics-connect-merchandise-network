@@ -74,10 +74,10 @@ export async function adminOrganizationsPage({ outlet }) {
                 </div>
 
                 <div class="info-list" style="margin-bottom:14px">
-                  <div class="info-row"><span class="info-row__label">Organization leader</span>
-                    <span class="info-row__value">${esc(org.leader ?? 'Unassigned')}</span></div>
-                  <div class="info-row"><span class="info-row__label">CICS admin</span>
-                    <span class="info-row__value">Ana Dela Cruz</span></div>
+                  <div class="info-row"><span class="info-row__label">Assigned administrator</span>
+                    <span class="info-row__value">${org.leader
+                      ? `${esc(org.leader)}${org.leaderEmail ? `<small class="tiny muted">${esc(org.leaderEmail)}</small>` : ''}`
+                      : 'Unassigned'}</span></div>
                 </div>
 
                 <div style="display:flex;gap:8px">
@@ -120,6 +120,8 @@ export async function adminOrganizationsPage({ outlet }) {
           <input class="input" id="o-desc" /></div>
         <div class="field"><label class="field__label">Accent color</label>
           <input class="input" id="o-color" type="color" value="#2563EB" style="height:40px;padding:4px" /></div>
+        <div class="field"><label class="field__label">Status</label>
+          <select class="select" id="o-status"><option value="active">Active</option><option value="inactive">Inactive</option></select></div>
         <div id="org-alert"></div>
       </form>`,
       footer: `<button class="btn btn--ghost" data-act="cancel">Cancel</button>
@@ -137,6 +139,7 @@ export async function adminOrganizationsPage({ outlet }) {
           description: modal.root.querySelector('#o-desc').value.trim(),
           category: modal.root.querySelector('#o-category').value.trim(),
           accentColor: modal.root.querySelector('#o-color').value,
+          status: modal.root.querySelector('#o-status').value,
         });
         toast('Organization created.', 'success');
         modal.close();
@@ -153,6 +156,8 @@ export async function adminOrganizationsPage({ outlet }) {
     const modal = openModal({
       title: `Edit ${org.code}`,
       body: `<form id="org-edit">
+        <div class="field"><label class="field__label">Code</label>
+          <input class="input" id="e-code" value="${esc(org.code)}" minlength="2" maxlength="20" required /></div>
         <div class="field"><label class="field__label">Name</label>
           <input class="input" id="e-name" value="${esc(org.name)}" /></div>
         <div class="field"><label class="field__label">Description</label>
@@ -181,6 +186,7 @@ export async function adminOrganizationsPage({ outlet }) {
       button.disabled = true;
       try {
         await api.patch(`/admin/organizations/${org.id}`, {
+          code: modal.root.querySelector('#e-code').value.trim(),
           name: modal.root.querySelector('#e-name').value.trim(),
           description: modal.root.querySelector('#e-desc').value.trim(),
           category: modal.root.querySelector('#e-category').value.trim(),

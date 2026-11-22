@@ -95,3 +95,14 @@ export function canManageOrganization(user, organizationId) {
   if (user.organizationId === null || user.organizationId === undefined) return true;
   return Number(user.organizationId) === Number(organizationId);
 }
+
+/**
+ * Returns the organization boundary for a request, or null for an unrestricted
+ * administrator. A null value is deliberately different from a missing user:
+ * callers use it to mean "system-wide admin or super admin".
+ */
+export function organizationScope(user) {
+  if (user?.role !== 'admin') return null;
+  if (user.organizationId === null || user.organizationId === undefined) return null;
+  return Number(user.organizationId);
+}

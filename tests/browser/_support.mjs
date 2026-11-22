@@ -35,4 +35,4 @@ export function shot(name) {
 export const BASE = process.env.BASE_URL || 'http://localhost:3000';
 
 /** Absolute path to the SQLite database the suites inspect directly. */
-export const DB_PATH = projectPath('data', 'cics-connect.db');
+export const DB_PATH = process.env.DB_PATH || projectPath('data', 'cics-connect.db');

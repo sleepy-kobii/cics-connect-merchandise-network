@@ -75,8 +75,8 @@ const now = () => new Date().toISOString().slice(0, 19).replace('T', ' ');
 const daysAgo = (d) => new Date(Date.now() - d * 86400000).toISOString().slice(0, 19).replace('T', ' ');
 const hoursAgo = (h) => new Date(Date.now() - h * 3600000).toISOString().slice(0, 19).replace('T', ' ');
 
-// Password for every demo account — printed by the script so it is never hidden.
-const DEMO_PASSWORD = 'CicsConnect2024!';
+// Password for every demo account; configured only for local development.
+const DEMO_PASSWORD = config.seedPassword;
 const hash = bcrypt.hashSync(DEMO_PASSWORD, 10);
 
 await db().tx(async (t) => {
@@ -346,7 +346,7 @@ await db().tx(async (t) => {
 await closeDatabase();
 console.log('Database seeded successfully.');
 console.log('');
-console.log('Development accounts — local only, never created in production (password for all: %s)', DEMO_PASSWORD);
+console.log('Development accounts created locally. Use the configured SEED_PASSWORD to sign in; it is never used in production.');
 console.log('  Super admin : ana.delacruz@cics.edu.ph');
 console.log('  Admin       : carlos.mendez@cics.edu.ph');
 console.log('  Admin (INTESS-scoped) : marco.alvarez@cics.edu.ph');

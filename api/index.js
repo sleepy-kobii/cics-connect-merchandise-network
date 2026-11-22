@@ -15,7 +15,19 @@ let databaseReady;
 export default async function handler(req, res) {
   databaseReady ??= initDatabase();
 
-  await databaseReady;
+  try {
+    await databaseReady;
+  } catch (err) {
+    databaseReady = null;
+    console.error('[startup]', err.message);
+    res.statusCode = 503;
+    res.setHeader('Content-Type', 'application/json');
+    res.end(JSON.stringify({
+      success: false,
+      error: { code: 'DATABASE_UNAVAILABLE', message: 'The database is not reachable.' },
+    }));
+    return;
+  }
 
   return app(req, res);
 }

@@ -37,7 +37,7 @@ router.get('/pickup-locations', asyncHandler(async (_req, res) => ok(res, await 
 // Student home aggregate used by the Home screen.
 router.get('/home', requireAuth, asyncHandler(async (req, res) => {
   const rows = await db().all(
-    "SELECT p.slug FROM products p WHERE p.status='active' ORDER BY p.id LIMIT 5",
+    "SELECT p.slug FROM products p JOIN organizations o ON o.id = p.organization_id WHERE p.status='active' AND o.status='active' ORDER BY p.id LIMIT 5",
     [],
   );
   const featured = rows.map((r) => r.slug);

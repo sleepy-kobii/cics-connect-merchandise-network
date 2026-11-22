@@ -27,6 +27,7 @@ export async function adminUsersPage({ outlet }) {
         <p class="page-head__sub">Manage accounts, roles, organizations, and account status across CICS Connect.</p>
       </div>
       <div class="page-head__actions">
+        <button class="btn btn--ghost" id="add-org-admin">${iconSvg('org')} Create organization admin</button>
         <button class="btn btn--primary" id="add-user">${iconSvg('plus')} Add user</button>
       </div>
     </div>
@@ -129,7 +130,9 @@ export async function adminUsersPage({ outlet }) {
             <td><span class="badge ${user.status === 'active' ? 'badge--green' : 'badge--red'}">${esc(user.status)}</span></td>
             <td class="tiny muted nowrap">${user.lastLoginAt ? fmtDate(user.lastLoginAt) : 'Never'}</td>
             <td><div class="table__actions">
-              <button class="btn btn--ghost btn--xs" data-role="${user.id}">${iconSvg('edit')} Role</button>
+              ${user.role !== 'super_admin'
+                ? `<button class="btn btn--ghost btn--xs" data-role="${user.id}">${iconSvg('edit')} Edit</button>`
+                : '<span class="tiny muted">Protected</span>'}
               ${user.role !== 'super_admin'
                 ? `<button class="btn btn--ghost btn--xs" data-reset="${user.id}">Reset password</button>`
                 : ''}
@@ -249,26 +252,42 @@ export async function adminUsersPage({ outlet }) {
 
   function openRoleModal(user, reload) {
     const modal = openModal({
-      title: `Change role — ${user.fullName}`,
-      subtitle: 'Roles control what the account can access.',
+      title: `Edit user — ${user.fullName}`,
+      subtitle: 'Profile, role, organization, and account status are enforced by the API.',
       body: `<form id="role-form">
-        <div class="field"><label class="field__label">Role</label>
-          <select class="select" id="r-role">
-            <option value="student" ${user.role === 'student' ? 'selected' : ''}>Student</option>
-            
-            <option value="admin" ${user.role === 'admin' ? 'selected' : ''}>CICS admin</option>
-          </select></div>
+        <div class="form-row">
+          <div class="field"><label class="field__label">First name</label>
+            <input class="input" id="r-first" value="${esc(user.firstName)}" required /></div>
+          <div class="field"><label class="field__label">Last name</label>
+            <input class="input" id="r-last" value="${esc(user.lastName)}" required /></div>
+        </div>
+        <div class="field"><label class="field__label">Email</label>
+          <input class="input" id="r-email" type="email" value="${esc(user.email)}" required /></div>
+        <div class="field"><label class="field__label">Student / employee ID</label>
+          <input class="input" id="r-school" value="${esc(user.studentId ?? '')}" /></div>
+        <div class="form-row">
+          <div class="field"><label class="field__label">Role</label>
+            <select class="select" id="r-role">
+              <option value="student" ${user.role === 'student' ? 'selected' : ''}>Student</option>
+              <option value="admin" ${user.role === 'admin' ? 'selected' : ''}>CICS admin</option>
+            </select></div>
+          <div class="field"><label class="field__label">Account status</label>
+            <select class="select" id="r-status">
+              <option value="active" ${user.status === 'active' ? 'selected' : ''}>Active</option>
+              <option value="suspended" ${user.status === 'suspended' ? 'selected' : ''}>Suspended</option>
+            </select></div>
+        </div>
         <div class="field"><label class="field__label">Organization</label>
           <select class="select" id="r-org">
             <option value="">None</option>
-            ${orgs.map((o) => `<option value="${o.id}" ${user.organization === o.code ? 'selected' : ''}>
+            ${orgs.map((o) => `<option value="${o.id}" ${user.organizationId === o.id ? 'selected' : ''}>
               ${esc(o.code)}</option>`).join('')}
           </select>
-          <span class="field__hint">Optional. Restricts this admin to one organization.</span></div>
+          <span class="field__hint">Optional. Restricts this administrator to one organization.</span></div>
         <div id="role-alert"></div>
       </form>`,
       footer: `<button class="btn btn--ghost" data-act="cancel">Cancel</button>
-               <button class="btn btn--primary" data-act="save">Save role</button>`,
+               <button class="btn btn--primary" data-act="save">Save changes</button>`,
     });
 
     modal.root.querySelector('[data-act="cancel"]').addEventListener('click', modal.close);
@@ -278,10 +297,15 @@ export async function adminUsersPage({ outlet }) {
       try {
         const orgId = modal.root.querySelector('#r-org').value;
         await api.patch(`/admin/users/${user.id}`, {
+          firstName: modal.root.querySelector('#r-first').value.trim(),
+          lastName: modal.root.querySelector('#r-last').value.trim(),
+          email: modal.root.querySelector('#r-email').value.trim(),
+          studentId: modal.root.querySelector('#r-school').value.trim() || null,
           role: modal.root.querySelector('#r-role').value,
           organizationId: orgId ? Number(orgId) : null,
+          status: modal.root.querySelector('#r-status').value,
         });
-        toast('Role updated.', 'success');
+        toast('User updated.', 'success');
         modal.close();
         reload();
       } catch (err) {
@@ -308,10 +332,12 @@ export async function adminUsersPage({ outlet }) {
     load();
   });
 
-  outlet.querySelector('#add-user').addEventListener('click', () => {
+  function openCreateUser({ organizationAdmin = false } = {}) {
     const modal = openModal({
-      title: 'Add user',
-      subtitle: 'The account can sign in immediately with the password you set.',
+      title: organizationAdmin ? 'Create organization admin' : 'Add user',
+      subtitle: organizationAdmin
+        ? 'Assign this administrator to one organization. Access is enforced by the API.'
+        : 'The account can sign in immediately with the password you set.',
       body: `<form id="new-user">
         <div class="form-row">
           <div class="field"><label class="field__label">First name</label>
@@ -328,27 +354,37 @@ export async function adminUsersPage({ outlet }) {
         <div class="form-row">
           <div class="field"><label class="field__label">Role</label>
             <select class="select" id="u-role">
-              <option value="student">Student</option>
-              
-              <option value="admin">CICS admin</option>
+              ${organizationAdmin
+                ? '<option value="admin" selected>CICS admin</option>'
+                : '<option value="student">Student</option><option value="admin">CICS admin</option>'}
             </select></div>
           <div class="field"><label class="field__label">Organization</label>
             <select class="select" id="u-org">
-              <option value="">None</option>
+              <option value="">${organizationAdmin ? 'Select an organization' : 'None'}</option>
               ${orgs.map((o) => `<option value="${esc(o.code)}">${esc(o.code)}</option>`).join('')}
             </select></div>
         </div>
-        <div class="field"><label class="field__label">Student ID (optional)</label>
-          <input class="input" id="u-school" placeholder="2023-00000" /></div>
+        <div class="form-row">
+          <div class="field"><label class="field__label">Student / employee ID (optional)</label>
+            <input class="input" id="u-school" placeholder="2023-00000" /></div>
+          <div class="field"><label class="field__label">Account status</label>
+            <select class="select" id="u-status"><option value="active">Active</option><option value="suspended">Suspended</option></select></div>
+        </div>
         <div id="user-alert"></div>
       </form>`,
       footer: `<button class="btn btn--ghost" data-act="cancel">Cancel</button>
-               <button class="btn btn--primary" data-act="save">Create user</button>`,
+               <button class="btn btn--primary" data-act="save">${organizationAdmin ? 'Create organization admin' : 'Create user'}</button>`,
     });
 
     modal.root.querySelector('[data-act="cancel"]').addEventListener('click', modal.close);
     modal.root.querySelector('[data-act="save"]').addEventListener('click', async (event) => {
       const button = event.currentTarget;
+      const orgCode = modal.root.querySelector('#u-org').value;
+      if (organizationAdmin && !orgCode) {
+        modal.root.querySelector('#user-alert').innerHTML =
+          `<div class="alert alert--error">${iconSvg('alert')}<span>Select an organization for this administrator.</span></div>`;
+        return;
+      }
       button.disabled = true;
       try {
         await api.post('/admin/users', {
@@ -357,8 +393,9 @@ export async function adminUsersPage({ outlet }) {
           email: modal.root.querySelector('#u-email').value.trim(),
           password: modal.root.querySelector('#u-pass').value,
           role: modal.root.querySelector('#u-role').value,
-          organizationCode: modal.root.querySelector('#u-org').value || undefined,
+          organizationCode: orgCode || undefined,
           studentId: modal.root.querySelector('#u-school').value.trim() || undefined,
+          status: modal.root.querySelector('#u-status').value,
         });
         toast('User created.', 'success');
         modal.close();
@@ -369,7 +406,10 @@ export async function adminUsersPage({ outlet }) {
         button.disabled = false;
       }
     });
-  });
+  }
+
+  outlet.querySelector('#add-user').addEventListener('click', () => openCreateUser());
+  outlet.querySelector('#add-org-admin').addEventListener('click', () => openCreateUser({ organizationAdmin: true }));
 
   load();
 }

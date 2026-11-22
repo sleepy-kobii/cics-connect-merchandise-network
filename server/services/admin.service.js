@@ -4,20 +4,57 @@ import { ApiError } from '../utils/ApiError.js';
 import { likeTerm } from '../utils/validate.js';
 import { money, statusLabelOf } from './helpers.js';
 
+const ORG_CODE_PATTERN = /^[A-Z0-9](?:[A-Z0-9_-]{1,19})$/;
+
+function normalizeOrganizationCode(value) {
+  const code = String(value ?? '').trim().toUpperCase();
+  if (!ORG_CODE_PATTERN.test(code)) {
+    throw ApiError.unprocessable(
+      'Organization code must be 2-20 characters using letters, numbers, hyphens, or underscores.',
+      { code: 'Use a unique code such as GDG or CSO.' },
+    );
+  }
+  return code;
+}
+
+function normalizeAccentColor(value, fallback = '#2563EB') {
+  const color = String(value ?? fallback).trim().toUpperCase();
+  if (!/^#[0-9A-F]{6}(?:[0-9A-F]{2})?$/.test(color)) {
+    throw ApiError.unprocessable('Accent color must be a valid hexadecimal color.', {
+      accentColor: 'Use a value such as #2563EB.',
+    });
+  }
+  return color;
+}
+
+function scopeClause(organizationId, column, params) {
+  if (organizationId === null || organizationId === undefined) return '';
+  params.push(Number(organizationId));
+  return ` AND ${column} = ?`;
+}
+
 
 // ---------------------------------------------------------------------------
 // Dashboard
 // ---------------------------------------------------------------------------
-export async function dashboardSummary() {
+export async function dashboardSummary({ organizationId = null } = {}) {
+  const orderParams = [];
+  const orderScope = scopeClause(organizationId, 'organization_id', orderParams);
   const orderStats = await db().get(`
     SELECT COUNT(*) AS totalOrders,
            COALESCE(SUM(total), 0) AS totalSales,
            COALESCE(SUM(CASE WHEN status='completed' THEN total ELSE 0 END), 0) AS completedSales
-    FROM orders WHERE status != 'cancelled'
-  `, []);
-  const products = (await db().get("SELECT COUNT(*) AS n FROM products WHERE status='active'", [])).n;
-  const orgs = (await db().get("SELECT COUNT(*) AS n FROM organizations WHERE status='active'", [])).n;
-  const pending = (await db().get("SELECT COUNT(*) AS n FROM orders WHERE status='processing'", [])).n;
+    FROM orders WHERE status != 'cancelled'${orderScope}
+  `, orderParams);
+  const productsParams = [];
+  const productsScope = scopeClause(organizationId, 'organization_id', productsParams);
+  const products = (await db().get(`SELECT COUNT(*) AS n FROM products WHERE status='active'${productsScope}`, productsParams)).n;
+  const orgParams = [];
+  const orgScope = scopeClause(organizationId, 'id', orgParams);
+  const orgs = (await db().get(`SELECT COUNT(*) AS n FROM organizations WHERE status='active'${orgScope}`, orgParams)).n;
+  const pendingParams = [];
+  const pendingScope = scopeClause(organizationId, 'organization_id', pendingParams);
+  const pending = (await db().get(`SELECT COUNT(*) AS n FROM orders WHERE status='processing'${pendingScope}`, pendingParams)).n;
 
   return {
     totalOrders: orderStats.totalOrders,
@@ -28,13 +65,16 @@ export async function dashboardSummary() {
   };
 }
 
-export async function salesOverTime(range = '6m') {
+export async function salesOverTime(range = '6m', { organizationId = null } = {}) {
   const months = range === '12m' ? 12 : 6;
+  const params = [];
+  const scope = scopeClause(organizationId, 'organization_id', params);
+  params.push(months);
   const rows = (await db().all(`
     SELECT substr(placed_at, 1, 7) AS month, COUNT(*) AS orders, COALESCE(SUM(total),0) AS revenue
-    FROM orders WHERE status != 'cancelled'
+    FROM orders WHERE status != 'cancelled'${scope}
     GROUP BY month ORDER BY month DESC LIMIT ?
-  `, [months])).reverse();
+  `, params)).reverse();
 
   return rows.map((r) => ({
     label: new Date(`${r.month}-01T00:00:00Z`).toLocaleString('en-US', { month: 'short' }),
@@ -44,54 +84,64 @@ export async function salesOverTime(range = '6m') {
   }));
 }
 
-export async function ordersByOrganization() {
+export async function ordersByOrganization({ organizationId = null } = {}) {
+  const params = [];
+  const scope = scopeClause(organizationId, 'o.id', params);
   const rows = await db().all(`
     SELECT o.code, o.name, o.accent_color AS accentColor,
            COUNT(ord.id) AS orders, COALESCE(SUM(ord.total),0) AS revenue
     FROM organizations o
     LEFT JOIN orders ord ON ord.organization_id = o.id AND ord.status != 'cancelled'
-    WHERE o.status = 'active'
+    WHERE o.status = 'active'${scope}
     GROUP BY o.id, o.code, o.name, o.accent_color ORDER BY orders DESC
-  `, []);
+  `, params);
   return rows.map((r) => ({ code: r.code, name: r.name, accentColor: r.accentColor, orders: r.orders, revenue: money(r.revenue) }));
 }
 
-export async function recentOrders(limit = 6) {
+export async function recentOrders(limit = 6, { organizationId = null } = {}) {
+  const params = [];
+  const scope = scopeClause(organizationId, 'o.organization_id', params);
+  params.push(limit);
   return (await db().all(`
     SELECT o.id, o.order_code, o.status, o.total, o.placed_at,
            u.first_name || ' ' || u.last_name AS student, org.code AS org_code
     FROM orders o
     JOIN users u ON u.id = o.user_id
     JOIN organizations org ON org.id = o.organization_id
+    WHERE 1=1${scope}
     ORDER BY o.placed_at DESC, o.id DESC LIMIT ?
-  `, [limit])).map((r) => ({
+  `, params)).map((r) => ({
     id: r.id, orderCode: r.order_code, student: r.student, organization: r.org_code,
     total: money(r.total), status: r.status, statusLabel: statusLabelOf(r.status), placedAt: r.placed_at,
   }));
 }
 
-export async function lowStock(limit = 5) {
+export async function lowStock(limit = 5, { organizationId = null } = {}) {
+  const params = [];
+  const scope = scopeClause(organizationId, 'p.organization_id', params);
+  params.push(limit);
   return (await db().all(`
     SELECT p.id, p.name, p.slug, COALESCE(SUM(v.stock_qty),0) AS stock, o.code AS org_code
     FROM products p
     JOIN organizations o ON o.id = p.organization_id
     LEFT JOIN product_variants v ON v.product_id = p.id
-    WHERE p.status = 'active'
+    WHERE p.status = 'active'${scope}
     GROUP BY p.id, p.name, p.slug, o.code
     HAVING COALESCE(SUM(v.stock_qty),0) <= 10
     ORDER BY stock ASC LIMIT ?
-  `, [limit])).map((r) => ({ id: r.id, name: r.name, slug: r.slug, stock: r.stock, organization: r.org_code }));
+  `, params)).map((r) => ({ id: r.id, name: r.name, slug: r.slug, stock: r.stock, organization: r.org_code }));
 }
 
 // ---------------------------------------------------------------------------
 // Merchandise management
 // ---------------------------------------------------------------------------
-export async function listProducts({ q, orgCode, status = 'active', page = 1, limit = 20 }) {
+export async function listProducts({ q, orgCode, status = 'active', page = 1, limit = 20, organizationId = null }) {
   const where = ['1=1'];
   const params = [];
   if (q) { where.push('(p.name LIKE ? ESCAPE \'\\\' OR p.slug LIKE ? ESCAPE \'\\\')'); params.push(likeTerm(q), likeTerm(q)); }
   if (orgCode) { where.push('o.code = ?'); params.push(orgCode); }
   if (status !== 'all') { where.push('p.status = ?'); params.push(status); }
+  if (organizationId !== null && organizationId !== undefined) { where.push('p.organization_id = ?'); params.push(Number(organizationId)); }
 
   const clause = where.join(' AND ');
   const total = (await db().get(`SELECT COUNT(*) AS n FROM products p JOIN organizations o ON o.id=p.organization_id WHERE ${clause}`, [...params])).n;
@@ -111,10 +161,12 @@ export async function listProducts({ q, orgCode, status = 'active', page = 1, li
   };
 }
 
-export async function getProduct(id) {
+export async function getProduct(id, { organizationId = null } = {}) {
+  const params = [id];
+  const scope = scopeClause(organizationId, 'p.organization_id', params);
   const row = await db().get(`
-    SELECT p.*, o.code AS org_code FROM products p JOIN organizations o ON o.id=p.organization_id WHERE p.id = ?
-  `, [id]);
+    SELECT p.*, o.code AS org_code FROM products p JOIN organizations o ON o.id=p.organization_id WHERE p.id = ?${scope}
+  `, params);
   if (!row) throw ApiError.notFound('Product not found.');
   const variants = await db().all('SELECT * FROM product_variants WHERE product_id = ? ORDER BY id', [id]);
   return {
@@ -130,9 +182,13 @@ function slugify(name) {
   return name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
 }
 
-export async function createProduct(payload) {
-  const org = await db().get('SELECT id FROM organizations WHERE code = ?', [payload.organization]);
+export async function createProduct(payload, { organizationId = null } = {}) {
+  const organizationCode = String(payload.organization ?? '').trim().toUpperCase();
+  const org = await db().get('SELECT id FROM organizations WHERE code = ?', [organizationCode]);
   if (!org) throw ApiError.unprocessable('Unknown organization.', { organization: 'Select a valid organization.' });
+  if (organizationId !== null && organizationId !== undefined && Number(org.id) !== Number(organizationId)) {
+    throw ApiError.forbidden('You can only manage your own organization.');
+  }
 
   let slug = slugify(payload.name);
   if (await db().get('SELECT id FROM products WHERE slug = ?', [slug])) slug = `${slug}-${Date.now().toString().slice(-4)}`;
@@ -151,11 +207,13 @@ export async function createProduct(payload) {
     }
     return newId;
   });
-  return getProduct(productId);
+  return getProduct(productId, { organizationId });
 }
 
-export async function updateProduct(id, payload) {
-  const existing = await db().get('SELECT * FROM products WHERE id = ?', [id]);
+export async function updateProduct(id, payload, { organizationId = null } = {}) {
+  const existingParams = [id];
+  const existingScope = scopeClause(organizationId, 'organization_id', existingParams);
+  const existing = await db().get(`SELECT * FROM products WHERE id = ?${existingScope}`, existingParams);
   if (!existing) throw ApiError.notFound('Product not found.');
 
   // image_url is the one nullable field a client must be able to *clear*, so it
@@ -172,15 +230,24 @@ export async function updateProduct(id, payload) {
     WHERE id = ?
   `, [payload.name ?? null, payload.description ?? null, payload.category ?? null, payload.basePrice ?? null, payload.status ?? null, nextImage, id]);
 
-  return getProduct(id);
+  return getProduct(id, { organizationId });
 }
 
-export async function archiveProduct(id) {
-  const res = await db().run("UPDATE products SET status = 'archived' WHERE id = ?", [id]);
+export async function archiveProduct(id, { organizationId = null } = {}) {
+  const params = [id];
+  const scope = scopeClause(organizationId, 'organization_id', params);
+  const res = await db().run(`UPDATE products SET status = 'archived' WHERE id = ?${scope}`, params);
   if (res.changes === 0) throw ApiError.notFound('Product not found.');
 }
 
-export async function updateVariantStock(variantId, stock, lowStockThreshold) {
+export async function updateVariantStock(variantId, stock, lowStockThreshold, { organizationId = null } = {}) {
+  const variantParams = [variantId];
+  const variantScope = scopeClause(organizationId, 'p.organization_id', variantParams);
+  const variant = await db().get(`
+    SELECT v.id FROM product_variants v JOIN products p ON p.id = v.product_id
+    WHERE v.id = ?${variantScope}
+  `, variantParams);
+  if (!variant) throw ApiError.notFound('Variant not found.');
   const res = await db().run(`
     UPDATE product_variants SET stock_qty = COALESCE(?, stock_qty),
            low_stock_threshold = COALESCE(?, low_stock_threshold) WHERE id = ?
@@ -189,23 +256,26 @@ export async function updateVariantStock(variantId, stock, lowStockThreshold) {
   return await db().get('SELECT * FROM product_variants WHERE id = ?', [variantId]);
 }
 
-export async function addVariant(productId, { size, color, stock }) {
-  const product = await db().get('SELECT slug FROM products WHERE id = ?', [productId]);
+export async function addVariant(productId, { size, color, stock }, { organizationId = null } = {}) {
+  const params = [productId];
+  const scope = scopeClause(organizationId, 'organization_id', params);
+  const product = await db().get(`SELECT slug FROM products WHERE id = ?${scope}`, params);
   if (!product) throw ApiError.notFound('Product not found.');
   const sku = `${product.slug}-${size}-${color}`.toUpperCase().replace(/\s+/g, '-');
   const info = await db().run('INSERT INTO product_variants (product_id, size, color, sku, stock_qty) VALUES (?,?,?,?,?)', [productId, size, color, sku, stock ?? 0]);
-  return getProduct(productId, info);
+  return getProduct(productId, { organizationId });
 }
 
 // ---------------------------------------------------------------------------
 // Orders management
 // ---------------------------------------------------------------------------
-export async function listOrders({ q, status, orgCode, page = 1, limit = 20 }) {
+export async function listOrders({ q, status, orgCode, page = 1, limit = 20, organizationId = null }) {
   const where = ['1=1'];
   const params = [];
   if (q) { where.push('(o.order_code LIKE ? ESCAPE \'\\\' OR u.first_name LIKE ? ESCAPE \'\\\' OR u.last_name LIKE ? ESCAPE \'\\\')'); params.push(likeTerm(q), likeTerm(q), likeTerm(q)); }
   if (status) { where.push('o.status = ?'); params.push(status); }
   if (orgCode) { where.push('org.code = ?'); params.push(orgCode); }
+  if (organizationId !== null && organizationId !== undefined) { where.push('o.organization_id = ?'); params.push(Number(organizationId)); }
   const clause = where.join(' AND ');
 
   const total = (await db().get(`SELECT COUNT(*) AS n FROM orders o JOIN users u ON u.id=o.user_id JOIN organizations org ON org.id=o.organization_id WHERE ${clause}`, [...params])).n;
@@ -241,31 +311,56 @@ export async function listOrganizations() {
       (SELECT COUNT(*) FROM users u WHERE u.organization_id = o.id) AS members,
       (SELECT COUNT(*) FROM products p WHERE p.organization_id = o.id AND p.status='active') AS products,
       (SELECT COUNT(*) FROM orders ord WHERE ord.organization_id = o.id AND ord.status='completed') AS orders,
-      (SELECT u.first_name || ' ' || u.last_name FROM users u WHERE u.organization_id = o.id AND u.role='admin' LIMIT 1) AS leader
+      (SELECT u.first_name || ' ' || u.last_name FROM users u
+       WHERE u.organization_id = o.id AND u.role='admin' AND u.status='active'
+       ORDER BY u.id LIMIT 1) AS leader,
+      (SELECT u.email FROM users u
+       WHERE u.organization_id = o.id AND u.role='admin' AND u.status='active'
+       ORDER BY u.id LIMIT 1) AS leader_email,
+      (SELECT u.user_code FROM users u
+       WHERE u.organization_id = o.id AND u.role='admin' AND u.status='active'
+       ORDER BY u.id LIMIT 1) AS leader_user_code
     FROM organizations o ORDER BY o.id
   `, [])).map((r) => ({
     id: r.id, code: r.code, name: r.name, description: r.description, category: r.category,
     accentColor: r.accent_color, status: r.status, members: r.members, products: r.products,
-    orders: r.orders, leader: r.leader,
+    orders: r.orders, leader: r.leader, leaderEmail: r.leader_email ?? null,
+    leaderUserCode: r.leader_user_code ?? null,
   }));
 }
 
 export async function updateOrganization(id, payload) {
+  const existing = await db().get('SELECT id, code FROM organizations WHERE id = ?', [id]);
+  if (!existing) throw ApiError.notFound('Organization not found.');
+
+  const hasCode = Object.prototype.hasOwnProperty.call(payload, 'code');
+  const nextCode = hasCode ? normalizeOrganizationCode(payload.code) : existing.code;
+  const duplicate = await db().get('SELECT id FROM organizations WHERE code = ? AND id != ?', [nextCode, id]);
+  if (duplicate) throw ApiError.conflict('That organization code is already in use.', { code: 'Choose a unique code.' });
+
+  const nextAccentColor = Object.prototype.hasOwnProperty.call(payload, 'accentColor')
+    ? normalizeAccentColor(payload.accentColor)
+    : null;
   const res = await db().run(`
-    UPDATE organizations SET name = COALESCE(?, name), description = COALESCE(?, description),
+    UPDATE organizations SET code = ?, name = COALESCE(?, name), description = COALESCE(?, description),
       category = COALESCE(?, category), accent_color = COALESCE(?, accent_color),
       status = COALESCE(?, status) WHERE id = ?
-  `, [payload.name ?? null, payload.description ?? null, payload.category ?? null, payload.accentColor ?? null, payload.status ?? null, id]);
+  `, [nextCode, payload.name ?? null, payload.description ?? null, payload.category ?? null,
+    nextAccentColor, payload.status ?? null, id]);
   if (res.changes === 0) throw ApiError.notFound('Organization not found.');
-  return listOrganizations().find((o) => o.id === id);
+  return (await listOrganizations()).find((o) => o.id === id);
 }
 
 export async function createOrganization(payload) {
+  const code = normalizeOrganizationCode(payload.code);
+  const accentColor = normalizeAccentColor(payload.accentColor);
+  const duplicate = await db().get('SELECT id FROM organizations WHERE code = ?', [code]);
+  if (duplicate) throw ApiError.conflict('That organization code is already in use.', { code: 'Choose a unique code.' });
   const info = await db().run(`
     INSERT INTO organizations (code, name, description, category, accent_color, status)
-    VALUES (?,?,?,?,?, 'active')
-  `, [payload.code.toUpperCase(), payload.name, payload.description ?? '', payload.category ?? 'Student Organization', payload.accentColor ?? '#2563EB']);
-  return await db().get('SELECT * FROM organizations WHERE id = ?', [info.lastInsertRowid]);
+    VALUES (?,?,?,?,?,?)
+  `, [code, payload.name, payload.description ?? '', payload.category ?? 'Student Organization', accentColor, payload.status ?? 'active']);
+  return (await listOrganizations()).find((o) => o.id === Number(info.lastInsertRowid));
 }
 
 // ---------------------------------------------------------------------------
@@ -283,7 +378,7 @@ export async function listUsers({ q, role, orgCode, status, page = 1, limit = 20
   const total = (await db().get(`SELECT COUNT(*) AS n FROM users u LEFT JOIN organizations o ON o.id=u.organization_id WHERE ${clause}`, [...params])).n;
 
   const rows = await db().all(`
-    SELECT u.id, u.user_code, u.first_name, u.last_name, u.email, u.role, u.status,
+    SELECT u.id, u.user_code, u.student_id, u.first_name, u.last_name, u.email, u.role, u.status,
            u.organization_id, o.code AS org_code, u.last_login_at
     FROM users u LEFT JOIN organizations o ON o.id = u.organization_id
     WHERE ${clause} ORDER BY u.id LIMIT ? OFFSET ?
@@ -310,22 +405,61 @@ export async function listUsers({ q, role, orgCode, status, page = 1, limit = 20
       suspended: Number(stats.suspended) || 0,
     },
     items: rows.map((r) => ({
-      id: r.id, userCode: r.user_code, firstName: r.first_name, lastName: r.last_name,
+      id: r.id, userCode: r.user_code, studentId: r.student_id, firstName: r.first_name, lastName: r.last_name,
       fullName: `${r.first_name} ${r.last_name}`, email: r.email, role: r.role,
-      organization: r.org_code, status: r.status, lastLoginAt: r.last_login_at,
+      organization: r.org_code, organizationId: r.organization_id, status: r.status, lastLoginAt: r.last_login_at,
     })),
     meta: { page, limit, total, totalPages: Math.max(1, Math.ceil(total / limit)) },
   };
 }
 
-export async function updateUserRole(id, { role, organizationId }) {
-  const user = await db().get('SELECT * FROM users WHERE id = ?', [id]);
-  if (!user) throw ApiError.notFound('User not found.');
-  if (user.role === 'super_admin') throw ApiError.forbidden('Super administrators cannot be modified.');
+export async function updateUser(id, payload) {
+  const { role, organizationId } = payload;
+  return db().tx(async (t) => {
+    const user = await t.get('SELECT * FROM users WHERE id = ?', [id]);
+    if (!user) throw ApiError.notFound('User not found.');
+    if (user.role === 'super_admin') throw ApiError.forbidden('Super administrators cannot be modified.');
 
-  await db().run('UPDATE users SET role = COALESCE(?, role), organization_id = ? WHERE id = ?', [role ?? null, organizationId ?? null, id]);
-  return { id };
+    const updates = [];
+    const params = [];
+    for (const [field, column] of [['firstName', 'first_name'], ['lastName', 'last_name'], ['email', 'email'], ['studentId', 'student_id']]) {
+      if (Object.prototype.hasOwnProperty.call(payload, field)) {
+        if (field === 'email') {
+          const emailTaken = await t.get('SELECT id FROM users WHERE email = ? AND id != ?', [payload[field], id]);
+          if (emailTaken) throw ApiError.conflict('An account with that email already exists.', { email: 'Already registered.' });
+        }
+        if (field === 'studentId' && payload[field]) {
+          const idTaken = await t.get('SELECT id FROM users WHERE student_id = ? AND id != ?', [payload[field], id]);
+          if (idTaken) throw ApiError.conflict('That student or employee ID is already in use.', { studentId: 'Already registered.' });
+        }
+        updates.push(`${column} = ?`);
+        params.push(payload[field]);
+      }
+    }
+    if (Object.prototype.hasOwnProperty.call(payload, 'role')) {
+      updates.push('role = ?');
+      params.push(role);
+    }
+    if (Object.prototype.hasOwnProperty.call(payload, 'organizationId')) {
+      if (organizationId !== null) {
+        const org = await t.get('SELECT id FROM organizations WHERE id = ?', [organizationId]);
+        if (!org) throw ApiError.unprocessable('Select a valid organization.', { organizationId: 'Organization not found.' });
+      }
+      updates.push('organization_id = ?');
+      params.push(organizationId);
+    }
+    if (Object.prototype.hasOwnProperty.call(payload, 'status')) {
+      updates.push('status = ?');
+      params.push(payload.status);
+    }
+    if (updates.length === 0) return { id };
+    params.push(id);
+    await t.run(`UPDATE users SET ${updates.join(', ')} WHERE id = ?`, params);
+    return { id };
+  });
 }
+
+export const updateUserRole = updateUser;
 
 export async function setUserStatus(id, status) {
   const user = await db().get('SELECT * FROM users WHERE id = ?', [id]);
@@ -362,14 +496,35 @@ export async function resetUserPassword(id, newPassword) {
 }
 
 export async function createUser(payload) {
-  const org = payload.organizationCode
-    ? await db().get('SELECT id FROM organizations WHERE code = ?', [payload.organizationCode])
+  const organizationCode = payload.organizationCode
+    ? normalizeOrganizationCode(payload.organizationCode)
     : null;
-  const nextSeq = ((await db().get('SELECT COUNT(*) AS n FROM users', [])).n + 1).toString().padStart(4, '0');
   const hash = bcrypt.hashSync(payload.password, 10);
-  const info = await db().run(`
-    INSERT INTO users (user_code, student_id, first_name, last_name, email, password_hash, role, organization_id, status)
-    VALUES (?,?,?,?,?,?,?,?,'active')
-  `, [`USR-${nextSeq}`, payload.studentId ?? null, payload.firstName, payload.lastName, payload.email, hash, payload.role, org?.id ?? null]);
-  return { id: Number(info.lastInsertRowid), userCode: `USR-${nextSeq}` };
+  return db().tx(async (t) => {
+    const emailTaken = await t.get('SELECT id FROM users WHERE email = ?', [payload.email]);
+    if (emailTaken) throw ApiError.conflict('An account with that email already exists.', { email: 'Already registered.' });
+    if (payload.studentId) {
+      const studentIdTaken = await t.get('SELECT id FROM users WHERE student_id = ?', [payload.studentId]);
+      if (studentIdTaken) throw ApiError.conflict('That student or employee ID is already in use.', { studentId: 'Already registered.' });
+    }
+
+    const org = organizationCode
+      ? await t.get('SELECT id FROM organizations WHERE code = ?', [organizationCode])
+      : null;
+    if (organizationCode && !org) {
+      throw ApiError.unprocessable('Select a valid organization.', { organizationCode: 'Organization not found.' });
+    }
+
+    const seq = await t.get(
+      "SELECT COALESCE(MAX(CAST(SUBSTR(user_code, 5) AS INTEGER)), 0) + 1 AS n FROM users WHERE user_code LIKE 'USR-%'",
+      [],
+    );
+    const userCode = `USR-${String(Number(seq.n)).padStart(4, '0')}`;
+    const info = await t.run(`
+      INSERT INTO users (user_code, student_id, first_name, last_name, email, password_hash, role, organization_id, status)
+      VALUES (?,?,?,?,?,?,?,?,?)
+    `, [userCode, payload.studentId ?? null, payload.firstName, payload.lastName, payload.email, hash,
+      payload.role, org?.id ?? null, payload.status ?? 'active']);
+    return { id: Number(info.lastInsertRowid), userCode };
+  });
 }

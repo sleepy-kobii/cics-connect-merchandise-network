@@ -19,6 +19,8 @@
     "db:check": "node database/check.js",
     "create-admin": "node database/create-admin.js",
     "test": "node tests/api.test.js",
+    "test:management": "node tests/management.test.js",
+    "test:storage": "node tests/storage.test.js",
     "test:migration": "node tests/migration.test.js",
     "test:setup": "node tests/setup.test.js",
     "test:browser": "node tests/browser/ui.test.mjs && node tests/browser/interaction.test.mjs && node tests/browser/selection-workflow.mjs && node tests/browser/qa-test.mjs && node tests/browser/role-switch-test.mjs && node tests/browser/cart-lines-test.mjs && node tests/browser/notif-audit.mjs && node tests/browser/password-reset.mjs",

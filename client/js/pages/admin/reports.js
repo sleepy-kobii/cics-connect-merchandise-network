@@ -1,4 +1,4 @@
-import { api } from '../../api.js';
+import { api, auth } from '../../api.js';
 import { esc, fmtMoney, iconSvg, errorBlock, toast } from '../../dom.js';
 import { adminLayout, wireLayoutEvents } from '../../layouts.js';
 import { barChart, horizontalBars, donutChart } from '../../charts.js';
@@ -22,7 +22,7 @@ export async function adminReportsPage({ outlet }) {
     <div class="tabs" id="report-tabs">
       <button class="tab is-active" data-tab="orders">Orders</button>
       <button class="tab" data-tab="merchandise">Merchandise</button>
-      <button class="tab" data-tab="network">Network</button>
+      ${auth.user?.role === 'super_admin' ? '<button class="tab" data-tab="network">Network</button>' : ''}
     </div>
 
     <div id="report-body"><div class="loading-block"><div class="spinner"></div><span>Loading analytics…</span></div></div>

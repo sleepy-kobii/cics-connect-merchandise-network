@@ -26,7 +26,15 @@ export function db() {
  * once per process.
  */
 export function initDatabase() {
-  if (!initialised) initialised = bootstrap();
+  if (!initialised) {
+    initialised = bootstrap().catch((err) => {
+      // A transient database failure must not poison every later request in a
+      // warm serverless instance. The next request gets one clean retry.
+      adapter = null;
+      initialised = null;
+      throw err;
+    });
+  }
   return initialised;
 }
 

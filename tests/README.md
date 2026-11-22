@@ -5,9 +5,11 @@ Four layers. Everything runs against a **live server**; the browser suites read
 
 | File | What it does | Runtime | Result |
 |---|---|---|---|
-| `api.test.js` | 117 backend checks over HTTP (auth, RBAC, catalog, cart, orders, admin, error handling) | ~2 s | 117 passed |
+| `api.test.js` | 119 backend checks over HTTP (auth, RBAC, catalog, cart, orders, admin, error handling) | ~2 s | 119 passed |
+| `management.test.js` | 17 management checks for organization codes/status, administrator assignment, scoped access, and image errors | ~1 s | 17 passed |
+| `storage.test.js` | 3 Supabase Storage upload/delete contract checks against a local object-API stub | ~1 s | 3 passed |
 | `setup.test.js` | 52 checks for first-run setup against a scratch PostgreSQL database it creates and drops | ~3 s | 52 passed |
-| `migration.test.js` | 22 checks comparing the SQLite and PostgreSQL schemas | ~2 s | 22 passed |
+| `migration.test.js` | 22 dialect, constraint, and transaction checks against the configured server | ~2 s | 22 passed |
 | `browser/` | Playwright suites — every screen, real user journeys, and per-feature regressions | 1–3 min | see below |
 
 ## Running
@@ -18,8 +20,10 @@ npm start
 
 # Terminal 2
 npm test                 # backend API
+npm run test:management  # management and organization regressions
+npm run test:storage     # Storage contract without a real Supabase project
 npm run test:setup       # needs PostgreSQL
-npm run test:migration   # needs PostgreSQL
+npm run test:migration   # needs a running server
 npm run test:browser     # needs playwright + chromium
 ```
 
@@ -51,12 +55,12 @@ them silently. Now they behave the same from any working directory.
 
 ### Order matters: these suites are stateful
 
-Several suites write to `data/cics-connect.db` — they add to the cart, place
+Several suites write to the configured SQLite database — they add to the cart, place
 orders and reset passwords. Running them twice without reseeding produces
 failures that look like regressions but are leftover state (a cart that already
 holds the hoodie makes the "cut quantity from 1" assertion impossible).
 
-Run `npm run seed --fresh` before a full pass, or start each suite from a clean
+Run `npm run seed -- --fresh` before a full pass, or start each suite from a clean
 seed. That is also why `selection-workflow` and `password-reset` restore what they
 touch where they can.
 
@@ -82,8 +86,8 @@ Two suites need extra setup:
   upload assertions fail — that is the app behaving as designed, so point it at
   a stub rather than reading those failures as a regression.
 - The `notif-*` suites need the development accounts, which `npm run seed`
-  creates. They also read and write `data/cics-connect.db` directly, so start
-  the server on that same file or `setUnread()` seeds a database nobody reads.
+  creates. Set `DB_PATH` to the same disposable database used by the server
+  when running them.
 
 ## Playwright
 

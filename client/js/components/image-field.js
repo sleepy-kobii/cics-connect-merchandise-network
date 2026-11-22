@@ -24,6 +24,9 @@ const MAX_BYTES = 5 * 1024 * 1024;
 export function createImageField({ product } = {}) {
   const state = {
     url: product?.imageUrl || '',
+    initialUrl: product?.imageUrl || '',
+    pendingUploads: new Set(),
+    committed: false,
     uploading: false,
     progress: 0,
     dragOver: false,
@@ -116,6 +119,7 @@ export function createImageField({ product } = {}) {
         onProgress: setProgress,
       });
       state.url = result.url;
+      state.pendingUploads.add(result.url);
       progressLabel.textContent = 'Upload complete.';
       paintPreview();
       toast('Image uploaded.', 'success');
@@ -148,18 +152,8 @@ export function createImageField({ product } = {}) {
 
   wrapper.querySelector('[data-replace]').addEventListener('click', () => input.click());
 
-  wrapper.querySelector('[data-remove]').addEventListener('click', async () => {
+  wrapper.querySelector('[data-remove]').addEventListener('click', () => {
     if (!state.url) return;
-    // Only delete from storage when the current image is one we uploaded; the
-    // seeded demo assets are static files and must not be touched.
-    const isStorageObject = /^https?:\/\//.test(state.url);
-    try {
-      if (isStorageObject) {
-        await api.delete(`/admin/product-images?url=${encodeURIComponent(state.url)}`);
-      } else {
-        await api.delete(`/admin/product-images?url=${encodeURIComponent(state.url)}`).catch(() => null);
-      }
-    } catch { /* removal of the reference below is what matters */ }
     state.url = '';
     noteEl.textContent = '';
     paintPreview();
@@ -180,9 +174,44 @@ export function createImageField({ product } = {}) {
 
   paintPreview();
 
+  async function deleteStorageUrl(url) {
+    if (!url || !/^https?:\/\//.test(url)) return;
+    await api.delete(`/admin/product-images?url=${encodeURIComponent(url)}`).catch(() => null);
+  }
+
+  async function cleanupPending() {
+    const pending = [...state.pendingUploads];
+    state.pendingUploads.clear();
+    await Promise.all(pending.map(deleteStorageUrl));
+  }
+
   return {
     element: wrapper,
     getValue: () => state.url,
     isUploading: () => state.uploading,
+    /** Finalizes the new URL and removes replaced/orphaned storage objects. */
+    async commit() {
+      if (state.committed) return;
+      const oldUrl = state.initialUrl;
+      const keepUrl = state.url;
+      const stalePending = [...state.pendingUploads].filter((url) => url !== keepUrl);
+      await Promise.all([
+        deleteStorageUrl(oldUrl !== keepUrl ? oldUrl : ''),
+        ...stalePending.map(deleteStorageUrl),
+      ]);
+      state.pendingUploads.clear();
+      state.initialUrl = keepUrl;
+      state.committed = true;
+    },
+    /** Removes newly uploaded objects and restores the persisted image. */
+    async rollback() {
+      await cleanupPending();
+      state.url = state.initialUrl;
+      paintPreview();
+    },
+    /** Used when the modal closes without saving. */
+    async cleanup() {
+      if (!state.committed) await cleanupPending();
+    },
   };
 }

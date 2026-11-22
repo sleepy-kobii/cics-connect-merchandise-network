@@ -201,6 +201,7 @@ export async function adminMerchandisePage({ outlet }) {
   }
 
   function openCreate() {
+    let imageField;
     const modal = openModal({
       title: 'Add product',
       subtitle: 'The product appears in the catalog immediately.',
@@ -208,14 +209,20 @@ export async function adminMerchandisePage({ outlet }) {
       body: productForm(null, orgs),
       footer: `<button class="btn btn--ghost" data-act="cancel">Cancel</button>
                <button class="btn btn--primary" data-act="save">Create product</button>`,
+      onClose: () => imageField?.cleanup(),
     });
 
-    const imageField = createImageField({ product: null });
+    imageField = createImageField({ product: null });
     modal.root.querySelector('#p-image-slot').appendChild(imageField.element);
 
     modal.root.querySelector('[data-act="cancel"]').addEventListener('click', modal.close);
     modal.root.querySelector('[data-act="save"]').addEventListener('click', async (event) => {
       const button = event.currentTarget;
+      if (imageField.isUploading()) {
+        modal.root.querySelector('#product-alert').innerHTML =
+          `<div class="alert alert--error">${iconSvg('alert')}<span>Wait for the image upload to finish before saving.</span></div>`;
+        return;
+      }
       button.disabled = true;
       try {
         await api.post('/admin/products', {
@@ -231,10 +238,12 @@ export async function adminMerchandisePage({ outlet }) {
             stock: Number(modal.root.querySelector('#v-stock').value) || 0,
           }],
         });
+        await imageField.commit();
         toast('Product created.', 'success');
         modal.close();
         load();
       } catch (err) {
+        await imageField.rollback();
         modal.root.querySelector('#product-alert').innerHTML =
           `<div class="alert alert--error">${iconSvg('alert')}<span>${esc(err.message)}</span></div>`;
         button.disabled = false;
@@ -244,6 +253,7 @@ export async function adminMerchandisePage({ outlet }) {
 
   async function openEdit(id) {
     const product = await api.get(`/admin/products/${id}`);
+    let imageField;
     const modal = openModal({
       title: `Edit ${product.name}`,
       subtitle: `${product.organization} · ${product.variants.length} variant(s)`,
@@ -251,14 +261,21 @@ export async function adminMerchandisePage({ outlet }) {
       body: productForm(product, orgs),
       footer: `<button class="btn btn--ghost" data-act="cancel">Cancel</button>
                <button class="btn btn--primary" data-act="save">Save changes</button>`,
+      onClose: () => imageField?.cleanup(),
     });
 
-    const imageField = createImageField({ product });
+    imageField = createImageField({ product });
     modal.root.querySelector('#p-image-slot').appendChild(imageField.element);
 
     modal.root.querySelector('[data-act="cancel"]').addEventListener('click', modal.close);
     modal.root.querySelector('[data-act="save"]').addEventListener('click', async (event) => {
       const button = event.currentTarget;
+      let productSaved = false;
+      if (imageField.isUploading()) {
+        modal.root.querySelector('#product-alert').innerHTML =
+          `<div class="alert alert--error">${iconSvg('alert')}<span>Wait for the image upload to finish before saving.</span></div>`;
+        return;
+      }
       button.disabled = true;
       try {
         await api.patch(`/admin/products/${id}`, {
@@ -269,16 +286,22 @@ export async function adminMerchandisePage({ outlet }) {
           status: modal.root.querySelector('#p-status').value,
           imageUrl: imageField.getValue(),
         });
+        productSaved = true;
 
         // Persist each stock change individually so partial failures are visible.
         for (const input of modal.root.querySelectorAll('[data-variant]')) {
           await api.patch(`/admin/variants/${input.dataset.variant}`, { stock: Number(input.value) });
         }
 
+        await imageField.commit();
         toast('Product updated.', 'success');
         modal.close();
         load();
       } catch (err) {
+        if (productSaved && imageField.getValue() !== (product.imageUrl || '')) {
+          await api.patch(`/admin/products/${id}`, { imageUrl: product.imageUrl || '' }).catch(() => null);
+        }
+        await imageField.rollback();
         modal.root.querySelector('#product-alert').innerHTML =
           `<div class="alert alert--error">${iconSvg('alert')}<span>${esc(err.message)}</span></div>`;
         button.disabled = false;

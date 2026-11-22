@@ -1,7 +1,9 @@
 import express, { Router } from 'express';
 import { asyncHandler, ok, created } from '../utils/http.js';
 import { validate, pagination } from '../utils/validate.js';
-import { requireAuth, requireRole, requireExactRole, canManageOrganization } from '../middleware/auth.js';
+import {
+  requireAuth, requireRole, requireExactRole, canManageOrganization, organizationScope,
+} from '../middleware/auth.js';
 import { ApiError } from '../utils/ApiError.js';
 import { db } from '../db/index.js';
 import * as admin from '../services/admin.service.js';
@@ -24,7 +26,7 @@ const superOnly = requireExactRole('super_admin');
  * migration is required.
  */
 async function assertProductScope(user, productId) {
-  if (user.role === 'super_admin') return;
+  if (organizationScope(user) === null) return;
   const row = await db().get('SELECT organization_id FROM products WHERE id = ?', [productId]);
   if (!row) throw ApiError.notFound('Product not found.');
   if (!canManageOrganization(user, row.organization_id)) {
@@ -32,16 +34,40 @@ async function assertProductScope(user, productId) {
   }
 }
 
+async function assertOrganizationScope(user, organizationId) {
+  if (organizationScope(user) === null) return;
+  if (!canManageOrganization(user, organizationId)) {
+    throw ApiError.forbidden('You can only manage your own organization.');
+  }
+}
+
+async function assertVariantScope(user, variantId) {
+  if (organizationScope(user) === null) return;
+  const row = await db().get(`
+    SELECT p.organization_id FROM product_variants v JOIN products p ON p.id = v.product_id
+    WHERE v.id = ?
+  `, [variantId]);
+  if (!row) throw ApiError.notFound('Variant not found.');
+  await assertOrganizationScope(user, row.organization_id);
+}
+
+async function assertOrderScope(user, orderId) {
+  if (organizationScope(user) === null) return;
+  const row = await db().get('SELECT organization_id FROM orders WHERE id = ?', [orderId]);
+  if (!row) throw ApiError.notFound('Order not found.');
+  await assertOrganizationScope(user, row.organization_id);
+}
+
 router.use(requireAuth, requireRole('admin'));
 
 // ---------------------------------------------------------------------------
 // Dashboard
 // ---------------------------------------------------------------------------
-router.get('/dashboard/summary', asyncHandler(async (_req, res) => ok(res, await admin.dashboardSummary())));
-router.get('/dashboard/sales-over-time', asyncHandler(async (req, res) => ok(res, await admin.salesOverTime(req.query.range))));
-router.get('/dashboard/orders-by-organization', asyncHandler(async (_req, res) => ok(res, await admin.ordersByOrganization())));
-router.get('/dashboard/recent-orders', asyncHandler(async (_req, res) => ok(res, await admin.recentOrders())));
-router.get('/dashboard/low-stock', asyncHandler(async (_req, res) => ok(res, await admin.lowStock())));
+router.get('/dashboard/summary', asyncHandler(async (req, res) => ok(res, await admin.dashboardSummary({ organizationId: organizationScope(req.user) }))));
+router.get('/dashboard/sales-over-time', asyncHandler(async (req, res) => ok(res, await admin.salesOverTime(req.query.range, { organizationId: organizationScope(req.user) }))));
+router.get('/dashboard/orders-by-organization', asyncHandler(async (req, res) => ok(res, await admin.ordersByOrganization({ organizationId: organizationScope(req.user) }))));
+router.get('/dashboard/recent-orders', asyncHandler(async (req, res) => ok(res, await admin.recentOrders(6, { organizationId: organizationScope(req.user) }))));
+router.get('/dashboard/low-stock', asyncHandler(async (req, res) => ok(res, await admin.lowStock(5, { organizationId: organizationScope(req.user) }))));
 
 // ---------------------------------------------------------------------------
 // Products & inventory
@@ -50,12 +76,13 @@ router.get('/products', asyncHandler(async (req, res) => {
   const { page, limit } = pagination(req.query);
   const result = await admin.listProducts({
     q: req.query.q, orgCode: req.query.org, status: req.query.status, page, limit,
+    organizationId: organizationScope(req.user),
   });
   ok(res, result.items, result.meta);
 }));
 
 router.get('/products/:id', asyncHandler(async (req, res) => {
-  const product = await admin.getProduct(Number(req.params.id));
+  const product = await admin.getProduct(Number(req.params.id), { organizationId: organizationScope(req.user) });
   ok(res, product);
 }));
 
@@ -69,11 +96,12 @@ router.post('/products', asyncHandler(async (req, res) => {
     imageUrl: { type: 'string', maxLength: 500 },
     variants: { type: 'array', required: true },
   });
-  created(res, await admin.createProduct(body));
+  created(res, await admin.createProduct(body, { organizationId: organizationScope(req.user) }));
 }));
 
 router.patch('/products/:id', asyncHandler(async (req, res) => {
-  await assertProductScope(req.user, Number(req.params.id));
+  const id = Number(req.params.id);
+  await assertProductScope(req.user, id);
   const body = validate(req.body, {
     name: { type: 'string', maxLength: 120 },
     description: { type: 'string', maxLength: 2000 },
@@ -83,32 +111,38 @@ router.patch('/products/:id', asyncHandler(async (req, res) => {
     // nullable: sending "" is how an admin removes a product image.
     imageUrl: { type: 'string', maxLength: 500, nullable: true },
   });
-  ok(res, await admin.updateProduct(Number(req.params.id), body));
+  const updated = await admin.updateProduct(id, body, { organizationId: organizationScope(req.user) });
+  ok(res, updated);
 }));
 
 router.delete('/products/:id', asyncHandler(async (req, res) => {
-  await admin.archiveProduct(Number(req.params.id));
+  await assertProductScope(req.user, Number(req.params.id));
+  await admin.archiveProduct(Number(req.params.id), { organizationId: organizationScope(req.user) });
   ok(res, { message: 'Product archived.' });
 }));
 
 router.post('/products/:id/variants', asyncHandler(async (req, res) => {
+  await assertProductScope(req.user, Number(req.params.id));
   const body = validate(req.body, {
     size: { type: 'string', required: true, maxLength: 20 },
     color: { type: 'string', required: true, maxLength: 30 },
     stock: { type: 'int', min: 0, max: 100000, default: 0 },
   });
-  ok(res, await admin.addVariant(Number(req.params.id), body));
+  ok(res, await admin.addVariant(Number(req.params.id), body, { organizationId: organizationScope(req.user) }));
 }));
 
 router.patch('/variants/:id', asyncHandler(async (req, res) => {
+  await assertVariantScope(req.user, Number(req.params.id));
   const body = validate(req.body, {
     stock: { type: 'int', min: 0, max: 100000 },
     lowStockThreshold: { type: 'int', min: 0, max: 1000 },
   });
-  ok(res, await admin.updateVariantStock(Number(req.params.id), body.stock, body.lowStockThreshold));
+  ok(res, await admin.updateVariantStock(Number(req.params.id), body.stock, body.lowStockThreshold,
+    { organizationId: organizationScope(req.user) }));
 }));
 
-router.get('/inventory/low-stock', asyncHandler(async (_req, res) => ok(res, await admin.lowStock(20))));
+router.get('/inventory/low-stock', asyncHandler(async (req, res) => ok(res,
+  await admin.lowStock(20, { organizationId: organizationScope(req.user) }))));
 
 // ---------------------------------------------------------------------------
 // Orders
@@ -117,17 +151,24 @@ router.get('/orders', asyncHandler(async (req, res) => {
   const { page, limit } = pagination(req.query);
   const result = await admin.listOrders({
     q: req.query.q, status: req.query.status, orgCode: req.query.org, page, limit,
+    organizationId: organizationScope(req.user),
   });
   ok(res, result.items, result.meta);
 }));
 
-router.get('/orders/:id', asyncHandler(async (req, res) => ok(res, await orderService.getOrderById(Number(req.params.id)))));
+router.get('/orders/:id', asyncHandler(async (req, res) => {
+  const id = Number(req.params.id);
+  await assertOrderScope(req.user, id);
+  ok(res, await orderService.getOrderById(id));
+}));
 
 router.patch('/orders/:id/status', asyncHandler(async (req, res) => {
+  const id = Number(req.params.id);
+  await assertOrderScope(req.user, id);
   const body = validate(req.body, {
     status: { type: 'enum', required: true, values: ['processing', 'ready_for_pickup', 'completed', 'cancelled'] },
   });
-  ok(res, await orderService.updateOrderStatus(Number(req.params.id), body.status, req.user.id));
+  ok(res, await orderService.updateOrderStatus(id, body.status, req.user.id));
 }));
 
 // ---------------------------------------------------------------------------
@@ -137,17 +178,19 @@ router.get('/organizations', superOnly, asyncHandler(async (_req, res) => ok(res
 
 router.post('/organizations', superOnly, asyncHandler(async (req, res) => {
   const body = validate(req.body, {
-    code: { type: 'string', required: true, maxLength: 20 },
+    code: { type: 'string', required: true, minLength: 2, maxLength: 20 },
     name: { type: 'string', required: true, maxLength: 120 },
     description: { type: 'string', maxLength: 500 },
     category: { type: 'string', maxLength: 60 },
     accentColor: { type: 'string', maxLength: 9 },
+    status: { type: 'enum', values: ['active', 'inactive'], default: 'active' },
   });
   created(res, await admin.createOrganization(body));
 }));
 
 router.patch('/organizations/:id', superOnly, asyncHandler(async (req, res) => {
   const body = validate(req.body, {
+    code: { type: 'string', minLength: 2, maxLength: 20 },
     name: { type: 'string', maxLength: 120 },
     description: { type: 'string', maxLength: 500 },
     category: { type: 'string', maxLength: 60 },
@@ -178,6 +221,7 @@ router.post('/users', superOnly, asyncHandler(async (req, res) => {
     role: { type: 'enum', required: true, values: ['student', 'admin'] },
     organizationCode: { type: 'string', maxLength: 20 },
     studentId: { type: 'string', maxLength: 20 },
+    status: { type: 'enum', values: ['active', 'suspended'], default: 'active' },
   });
   created(res, await admin.createUser(body));
 }));
@@ -195,14 +239,15 @@ router.post('/users/:id/reset-password', superOnly, asyncHandler(async (req, res
 
 router.patch('/users/:id', superOnly, asyncHandler(async (req, res) => {
   const body = validate(req.body, {
+    firstName: { type: 'string', maxLength: 60 },
+    lastName: { type: 'string', maxLength: 60 },
+    email: { type: 'email' },
+    studentId: { type: 'string', maxLength: 20, nullable: true },
     role: { type: 'enum', values: ['student', 'admin'] },
-    organizationId: { type: 'int', min: 1 },
+    organizationId: { type: 'int', min: 1, nullable: true },
     status: { type: 'enum', values: ['active', 'suspended'] },
   });
-  if (body.status) await admin.setUserStatus(Number(req.params.id), body.status);
-  if (body.role || body.organizationId !== undefined) {
-    await admin.updateUserRole(Number(req.params.id), body);
-  }
+  await admin.updateUser(Number(req.params.id), body);
   ok(res, { message: 'User updated.' });
 }));
 
@@ -367,13 +412,18 @@ router.post('/ip-addresses', superOnly, asyncHandler(async (req, res) => {
 // ---------------------------------------------------------------------------
 // Reports
 // ---------------------------------------------------------------------------
-router.get('/reports/orders', asyncHandler(async (_req, res) => ok(res, await reports.ordersReport())));
-router.get('/reports/merchandise', asyncHandler(async (_req, res) => ok(res, await reports.merchandiseReport())));
-router.get('/reports/network', asyncHandler(async (_req, res) => ok(res, await reports.networkReport())));
+router.get('/reports/orders', asyncHandler(async (req, res) => ok(res,
+  await reports.ordersReport({ organizationId: organizationScope(req.user) }))));
+router.get('/reports/merchandise', asyncHandler(async (req, res) => ok(res,
+  await reports.merchandiseReport({ organizationId: organizationScope(req.user) }))));
+router.get('/reports/network', superOnly, asyncHandler(async (_req, res) => ok(res, await reports.networkReport())));
 
 router.get('/reports/export', asyncHandler(async (req, res) => {
   const type = ['orders', 'merchandise', 'network'].includes(req.query.report) ? req.query.report : 'orders';
-  const csv = await reports.exportCsv(type);
+  if (type === 'network' && req.user.role !== 'super_admin') {
+    throw ApiError.forbidden('Only Superadmins can export network reports.');
+  }
+  const csv = await reports.exportCsv(type, { organizationId: organizationScope(req.user) });
   res.setHeader('Content-Type', 'text/csv; charset=utf-8');
   res.setHeader('Content-Disposition', `attachment; filename="${type}-report.csv"`);
   res.send(csv);

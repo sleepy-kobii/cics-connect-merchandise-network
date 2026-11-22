@@ -58,7 +58,7 @@ export async function listOrganizations() {
 }
 
 export async function listProducts({ q, org, category, availability, sort = 'featured', page = 1, limit = 12 }) {
-  const where = ["p.status = 'active'"];
+  const where = ["p.status = 'active'", "o.status = 'active'"];
   const params = [];
 
   if (q) { where.push('(p.name LIKE ? ESCAPE \'\\\' OR p.description LIKE ? ESCAPE \'\\\' OR o.code LIKE ? ESCAPE \'\\\')'); params.push(likeTerm(q), likeTerm(q), likeTerm(q)); }
@@ -106,14 +106,14 @@ export async function listProducts({ q, org, category, availability, sort = 'fea
 
 export async function listCategories() {
   const rows = await db().all(
-    "SELECT DISTINCT category FROM products WHERE status = 'active' ORDER BY category",
+    "SELECT DISTINCT p.category FROM products p JOIN organizations o ON o.id = p.organization_id WHERE p.status = 'active' AND o.status = 'active' ORDER BY p.category",
     [],
   );
   return rows.map((r) => r.category);
 }
 
 export async function getProductBySlug(slug) {
-  const row = await db().get(`${PRODUCT_SELECT} WHERE p.slug = ? AND p.status = 'active' ${grouped()}`, [slug]);
+  const row = await db().get(`${PRODUCT_SELECT} WHERE p.slug = ? AND p.status = 'active' AND o.status = 'active' ${grouped()}`, [slug]);
   if (!row) throw ApiError.notFound('Product not found.');
 
   const variants = await db().all(
@@ -146,11 +146,15 @@ export async function getProductBySlug(slug) {
 }
 
 export async function getRelatedProducts(slug, limit = 4) {
-  const base = await db().get('SELECT id, organization_id, category FROM products WHERE slug = ?', [slug]);
+  const base = await db().get(`
+    SELECT p.id, p.organization_id, p.category
+    FROM products p JOIN organizations o ON o.id = p.organization_id
+    WHERE p.slug = ? AND p.status = 'active' AND o.status = 'active'
+  `, [slug]);
   if (!base) throw ApiError.notFound('Product not found.');
   const rows = await db().all(`
     ${PRODUCT_SELECT}
-    WHERE p.status = 'active' AND p.id != ?
+    WHERE p.status = 'active' AND o.status = 'active' AND p.id != ?
       AND (p.organization_id = ? OR p.category = ?)
     ${grouped()}
     ORDER BY (p.organization_id = ?) DESC, p.id ASC

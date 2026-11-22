@@ -3,31 +3,51 @@ import { money } from './helpers.js';
 
 
 /** Merchandise analytics tab. Aggregates come straight from the order tables. */
-export async function merchandiseReport() {
+export async function merchandiseReport({ organizationId = null } = {}) {
+  const orgParams = [];
+  const orgScope = organizationId === null || organizationId === undefined
+    ? ''
+    : (orgParams.push(Number(organizationId)), ' WHERE o.id = ?');
   const salesByOrg = (await db().all(`
     SELECT o.code, o.accent_color AS accentColor, COUNT(ord.id) AS orders,
            COALESCE(SUM(ord.total),0) AS revenue
     FROM organizations o
     LEFT JOIN orders ord ON ord.organization_id = o.id AND ord.status != 'cancelled'
+    ${orgScope}
     GROUP BY o.id ORDER BY revenue DESC
-  `, [])).map((r) => ({ code: r.code, accentColor: r.accentColor, orders: r.orders, revenue: money(r.revenue) }));
+  `, orgParams)).map((r) => ({ code: r.code, accentColor: r.accentColor, orders: r.orders, revenue: money(r.revenue) }));
 
+  const monthParams = [];
+  const monthScope = organizationId === null || organizationId === undefined
+    ? ''
+    : (monthParams.push(Number(organizationId)), ' AND organization_id = ?');
+  monthParams.push(7);
   const ordersPerMonth = (await db().all(`
     SELECT substr(placed_at,1,7) AS month, COUNT(*) AS orders
-    FROM orders WHERE status != 'cancelled'
-    GROUP BY month ORDER BY month DESC LIMIT 7
-  `, [])).reverse().map((r) => ({
+    FROM orders WHERE status != 'cancelled'${monthScope}
+    GROUP BY month ORDER BY month DESC LIMIT ?
+  `, monthParams)).reverse().map((r) => ({
     label: new Date(`${r.month}-01T00:00:00Z`).toLocaleString('en-US', { month: 'short' }),
     value: r.orders,
   }));
 
+  const sellerParams = [];
+  const sellerScope = organizationId === null || organizationId === undefined
+    ? ''
+    : (sellerParams.push(Number(organizationId)), ' AND o.organization_id = ?');
+  sellerParams.push(5);
   const bestSellers = (await db().all(`
     SELECT oi.product_name AS name, SUM(oi.quantity) AS units, SUM(oi.line_total) AS revenue
     FROM order_items oi
     JOIN orders o ON o.id = oi.order_id AND o.status != 'cancelled'
-    GROUP BY oi.product_name ORDER BY units DESC LIMIT 5
-  `, [])).map((r) => ({ name: r.name, units: r.units, revenue: money(r.revenue) }));
+    WHERE 1=1${sellerScope}
+    GROUP BY oi.product_name ORDER BY units DESC LIMIT ?
+  `, sellerParams)).map((r) => ({ name: r.name, units: r.units, revenue: money(r.revenue) }));
 
+  const inventoryParams = [];
+  const inventoryScope = organizationId === null || organizationId === undefined
+    ? ''
+    : (inventoryParams.push(Number(organizationId)), ' AND p.organization_id = ?');
   const inventory = await db().get(`
     SELECT
       SUM(CASE WHEN s.stock = 0 THEN 1 ELSE 0 END) AS outOfStock,
@@ -35,8 +55,8 @@ export async function merchandiseReport() {
       SUM(CASE WHEN s.stock > 10 THEN 1 ELSE 0 END) AS healthy,
       COALESCE(SUM(s.stock),0) AS totalUnits
     FROM (SELECT p.id, COALESCE(SUM(v.stock_qty),0) AS stock FROM products p
-          LEFT JOIN product_variants v ON v.product_id = p.id WHERE p.status='active' GROUP BY p.id) s
-  `, []);
+          LEFT JOIN product_variants v ON v.product_id = p.id WHERE p.status='active'${inventoryScope} GROUP BY p.id) s
+  `, inventoryParams);
 
   return { salesByOrg, ordersPerMonth, bestSellers, inventory };
 }
@@ -64,18 +84,31 @@ export async function networkReport() {
 }
 
 /** Orders tab of the reports page. */
-export async function ordersReport() {
+export async function ordersReport({ organizationId = null } = {}) {
+  const totalParams = [];
+  const totalScope = organizationId === null || organizationId === undefined
+    ? ''
+    : (totalParams.push(Number(organizationId)), ' AND organization_id = ?');
   const totals = await db().get(`
     SELECT COUNT(*) AS orders, COALESCE(SUM(total),0) AS revenue,
            COALESCE(AVG(total),0) AS average
-    FROM orders WHERE status != 'cancelled'
-  `, []);
-  const byStatus = await db().all('SELECT status, COUNT(*) AS n FROM orders GROUP BY status', []);
+    FROM orders WHERE status != 'cancelled'${totalScope}
+  `, totalParams);
+  const statusParams = [];
+  const statusScope = organizationId === null || organizationId === undefined
+    ? ''
+    : (statusParams.push(Number(organizationId)), ' WHERE organization_id = ?');
+  const byStatus = await db().all(`SELECT status, COUNT(*) AS n FROM orders${statusScope} GROUP BY status`, statusParams);
+  const orgParams = [];
+  const orgScope = organizationId === null || organizationId === undefined
+    ? ''
+    : (orgParams.push(Number(organizationId)), ' WHERE o.id = ?');
   const byOrg = await db().all(`
     SELECT o.code, COUNT(ord.id) AS orders, COALESCE(SUM(ord.total),0) AS revenue
     FROM organizations o LEFT JOIN orders ord ON ord.organization_id = o.id AND ord.status != 'cancelled'
+    ${orgScope}
     GROUP BY o.id ORDER BY revenue DESC
-  `, []);
+  `, orgParams);
   return {
     totals: { orders: totals.orders, revenue: money(totals.revenue), average: money(Math.round(totals.average)) },
     byStatus: byStatus.map((r) => ({ label: r.status, value: r.n })),
@@ -84,12 +117,12 @@ export async function ordersReport() {
 }
 
 /** CSV export used by the "Export CSV" button. */
-export async function exportCsv(report) {
+export async function exportCsv(report, options = {}) {
   const esc = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
   const rows = [];
 
   if (report === 'merchandise') {
-    const data = await merchandiseReport();
+    const data = await merchandiseReport(options);
     rows.push(['Organization', 'Orders', 'Revenue']);
     for (const r of data.salesByOrg) rows.push([r.code, r.orders, r.revenue.toFixed(2)]);
     rows.push([]);
@@ -103,7 +136,7 @@ export async function exportCsv(report) {
     rows.push(['Severity', 'Incidents']);
     for (const i of data.incidentsBySeverity) rows.push([i.label, i.value]);
   } else {
-    const data = await ordersReport();
+    const data = await ordersReport(options);
     rows.push(['Metric', 'Value']);
     rows.push(['Total Orders', data.totals.orders]);
     rows.push(['Total Revenue', data.totals.revenue.toFixed(2)]);

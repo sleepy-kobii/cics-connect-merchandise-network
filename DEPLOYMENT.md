@@ -124,9 +124,9 @@ in the next step.
 ### 2d. Set the one-time setup token
 
 The first super administrator is created through the app itself, not by a
-script, and its address is **fixed**: `superadmincics@g.batstate-u.edu.ph`. That
-address is defined in `server/config/env.js` and enforced in the setup service,
-so it cannot be changed through the form or by calling the API directly.
+script, and its address is controlled by `SETUP_EMAIL` (default:
+`superadmin@cics.edu.ph`). The value is enforced in the setup service, so it
+cannot be changed through the form or by calling the API directly.
 
 Creating the account also requires a secret token, so a public deployment cannot
 be claimed by whoever loads `/setup` first.
@@ -165,7 +165,7 @@ npm start
 ```
 
 Open <http://localhost:3000/setup>. The email field is pre-filled with
-`superadmincics@g.batstate-u.edu.ph` and cannot be edited. Enter your name, a
+the configured `SETUP_EMAIL` value and cannot be edited. Enter your name, a
 password of 12+ characters, and the `SETUP_TOKEN` value. On success you are
 signed in and sent straight to the admin console.
 
@@ -176,14 +176,14 @@ not use `SETUP_TOKEN`; it requires the credentials to be present in the
 environment instead. It enforces the same fixed address:
 
 ```powershell
-$env:ADMIN_EMAIL      = "superadmincics@g.batstate-u.edu.ph"
+$env:ADMIN_EMAIL      = "<configured-setup-email>"
 $env:ADMIN_PASSWORD   = "a-long-passphrase-of-12-plus-characters"
 $env:ADMIN_FIRST_NAME = "Ana"        # optional
 $env:ADMIN_LAST_NAME  = "Dela Cruz"  # optional
 npm run create-admin
 ```
 
-Expected: `Created super admin superadmincics@g.batstate-u.edu.ph`. A different
+Expected: a successful creation message for the configured setup email. A different
 address is refused, and so is a second run once a super admin exists — the
 script can never overwrite a live account. Clear the two variables from your
 session afterwards:
@@ -514,9 +514,8 @@ schema is created empty and the only account is the one you made in step 2e.
 
 This section exists for one situation: you migrated an old development SQLite
 database, which brings its seeded accounts with it. The development seed creates
-17 accounts (1 super admin, 9 admins, 7 students), all sharing the password
-`CicsConnect2024!`. Either delete them or reset every password before giving
-anyone the URL.
+local-only accounts using the process's `SEED_PASSWORD` value. Either delete
+them or reset every password before giving anyone the URL.
 
 List them first:
 
@@ -577,7 +576,7 @@ npm run test:browser        # Playwright smoke + interaction (see tests/README.m
 `npm run test:setup` is the one that proves requirement #1: it creates its own
 scratch PostgreSQL database, migrates it, asserts every table starts empty,
 refuses a missing/wrong token, a weak password and any email other than
-`superadmincics@g.batstate-u.edu.ph`, creates exactly one super admin, then
+the configured setup email, creates exactly one super admin, then
 asserts the account can log in and reach super-admin endpoints. It drops the
 scratch database on the way out. It needs a reachable PostgreSQL:
 
