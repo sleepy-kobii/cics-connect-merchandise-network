@@ -198,6 +198,12 @@ router.patch('/orders/:id/status', asyncHandler(async (req, res) => {
 // ---------------------------------------------------------------------------
 // Organizations
 // ---------------------------------------------------------------------------
+const organizationIdParam = (req) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) throw ApiError.badRequest('Organization id must be a positive integer.');
+  return id;
+};
+
 router.get('/organizations', superOnly, asyncHandler(async (_req, res) => ok(res, await admin.listOrganizations())));
 
 router.post('/organizations', superOnly, asyncHandler(async (req, res) => {
@@ -212,6 +218,21 @@ router.post('/organizations', superOnly, asyncHandler(async (req, res) => {
   const org = await admin.createOrganization(body);
   await logActivity(req.user, 'organization.create', 'organization', org.id, { code: org.code });
   created(res, org);
+}));
+
+router.get('/organizations/:id', superOnly, asyncHandler(async (req, res) => {
+  ok(res, await admin.getOrganization(organizationIdParam(req)));
+}));
+
+// Permanent delete — only for an organisation with no members, products or
+// orders. The service checks inside a transaction and answers 409 (with the
+// blocking counts and "deactivate" as the alternative) otherwise; 404 for an
+// unknown id. Historical orders and audit rows are never touched.
+router.delete('/organizations/:id', superOnly, asyncHandler(async (req, res) => {
+  const id = organizationIdParam(req);
+  const result = await admin.deleteOrganization(id);
+  await logActivity(req.user, 'organization.delete', 'organization', id, { code: result.code, name: result.name });
+  ok(res, result);
 }));
 
 router.patch('/organizations/:id', superOnly, asyncHandler(async (req, res) => {

@@ -1520,3 +1520,7 @@ input, select, textarea { font-family: inherit; font-size: inherit; }
   .footer__inner { flex-direction: column; align-items: flex-start; }
   .toast-stack { left: 12px; right: 12px; width: auto; max-width: none; }
 }
+
+/* Organization identity block used in the details / delete dialogs. */
+.org-identity { display: flex; align-items: center; gap: 12px; margin-bottom: 16px; }
+.org-identity .org-card__icon { width: 40px; height: 40px; font-size: 11px; flex-shrink: 0; }

@@ -396,7 +396,9 @@ export async function listOrganizations() {
     SELECT o.*,
       (SELECT COUNT(*) FROM users u WHERE u.organization_id = o.id) AS members,
       (SELECT COUNT(*) FROM products p WHERE p.organization_id = o.id AND p.status='active') AS products,
+      (SELECT COUNT(*) FROM products p WHERE p.organization_id = o.id) AS products_total,
       (SELECT COUNT(*) FROM orders ord WHERE ord.organization_id = o.id AND ord.status='completed') AS orders,
+      (SELECT COUNT(*) FROM orders ord WHERE ord.organization_id = o.id) AS orders_total,
       (SELECT u.first_name || ' ' || u.last_name FROM users u
        WHERE u.organization_id = o.id AND u.role='admin' AND u.status='active'
        ORDER BY u.id LIMIT 1) AS leader,
@@ -410,8 +412,11 @@ export async function listOrganizations() {
   `, [])).map((r) => ({
     id: r.id, code: r.code, name: r.name, description: r.description, category: r.category,
     accentColor: r.accent_color, status: r.status, members: r.members, products: r.products,
-    orders: r.orders, leader: r.leader, leaderEmail: r.leader_email ?? null,
-    leaderUserCode: r.leader_user_code ?? null,
+    productsTotal: r.products_total, orders: r.orders, ordersTotal: r.orders_total,
+    leader: r.leader, leaderEmail: r.leader_email ?? null,
+    leaderUserCode: r.leader_user_code ?? null, createdAt: r.created_at,
+    // Anything that makes a permanent delete unsafe (see organizationDependencies).
+    hasRecords: Number(r.members) + Number(r.products_total) + Number(r.orders_total) > 0,
   }));
 }
 
@@ -447,6 +452,98 @@ export async function createOrganization(payload) {
     VALUES (?,?,?,?,?,?)
   `, [code, payload.name, payload.description ?? '', payload.category ?? 'Student Organization', accentColor, payload.status ?? 'active']);
   return (await listOrganizations()).find((o) => o.id === Number(info.lastInsertRowid));
+}
+
+/**
+ * Everything that references an organisation, directly or through its
+ * products/orders. The three *direct* references decide whether a permanent
+ * delete is allowed:
+ *
+ *   users.organization_id     ON DELETE SET NULL  – members would silently lose their organisation
+ *   products.organization_id  ON DELETE CASCADE  – products (and their variants, images, cart
+ *                                                 lines) would be destroyed with it
+ *   orders.organization_id    ON DELETE RESTRICT – the database itself refuses
+ *
+ * So an organisation is deletable only while it is empty. The indirect counts
+ * (variants, images, cart lines, order items) are reported for the operator's
+ * information; they can never be non-zero without their parent being non-zero.
+ * `t` may be a transaction handle so the check and the delete see the same
+ * snapshot (see deleteOrganization).
+ */
+export async function organizationDependencies(id, t = db()) {
+  // Sequential on purpose: inside a transaction these run on one connection.
+  const count = async (sql) => Number((await t.get(sql, [id]))?.n ?? 0);
+  const users = await count('SELECT COUNT(*) AS n FROM users WHERE organization_id = ?');
+  const products = await count('SELECT COUNT(*) AS n FROM products WHERE organization_id = ?');
+  const variants = await count('SELECT COUNT(*) AS n FROM product_variants v JOIN products p ON p.id = v.product_id WHERE p.organization_id = ?');
+  const images = await count('SELECT COUNT(*) AS n FROM product_images i JOIN products p ON p.id = i.product_id WHERE p.organization_id = ?');
+  const cartItems = await count('SELECT COUNT(*) AS n FROM cart_items c JOIN product_variants v ON v.id = c.variant_id JOIN products p ON p.id = v.product_id WHERE p.organization_id = ?');
+  const orders = await count('SELECT COUNT(*) AS n FROM orders WHERE organization_id = ?');
+  const orderItems = await count('SELECT COUNT(*) AS n FROM order_items oi JOIN orders o ON o.id = oi.order_id WHERE o.organization_id = ?');
+  return { users, products, variants, images, cartItems, orders, orderItems };
+}
+
+/** Human-readable reasons a delete is refused; empty when the organisation is empty. */
+export function organizationDeletionBlockers(deps) {
+  const blockers = [];
+  if (deps.users > 0) blockers.push({ key: 'users', count: deps.users, label: 'assigned users (members and organization administrators)' });
+  if (deps.products > 0) blockers.push({ key: 'products', count: deps.products, label: 'products, including archived ones (with their variants, images and cart lines)' });
+  if (deps.orders > 0) blockers.push({ key: 'orders', count: deps.orders, label: 'orders — historical transactions that must be kept' });
+  return blockers;
+}
+
+/** Full record for the details / delete dialog: fields, counts, members, products. */
+export async function getOrganization(id) {
+  const summary = (await listOrganizations()).find((o) => o.id === Number(id));
+  if (!summary) throw ApiError.notFound('Organization not found.');
+  const dependencies = await organizationDependencies(id);
+  const blockers = organizationDeletionBlockers(dependencies);
+  const users = await db().all(`
+    SELECT u.id, u.user_code, u.first_name, u.last_name, u.email, u.role, u.status
+    FROM users u WHERE u.organization_id = ? ORDER BY u.role, u.id LIMIT 100`, [id]);
+  const products = await db().all(`
+    SELECT p.id, p.name, p.slug, p.status, p.base_price, p.created_at
+    FROM products p WHERE p.organization_id = ? ORDER BY p.id DESC LIMIT 100`, [id]);
+  return {
+    ...summary,
+    dependencies,
+    blockers,
+    canDelete: blockers.length === 0,
+    users: users.map((u) => ({ id: u.id, userCode: u.user_code, name: `${u.first_name} ${u.last_name}`, email: u.email, role: u.role, status: u.status })),
+    products: products.map((p) => ({ id: p.id, name: p.name, slug: p.slug, status: p.status, statusLabel: productStatusLabelOf(p.status), price: money(p.base_price), createdAt: p.created_at })),
+  };
+}
+
+/**
+ * Permanent delete of an EMPTY organisation, inside one transaction.
+ *
+ * The row is locked first (SELECT … FOR UPDATE on PostgreSQL; SQLite's
+ * BEGIN IMMEDIATE already holds the write lock) so no order, product or user
+ * assignment can be attached between the dependency check and the DELETE.
+ * The foreign keys remain the final guard: anything the check missed makes the
+ * DELETE itself fail and the transaction roll back — nothing is ever
+ * cascaded. Organisations with records get a 409 that names the records and
+ * offers deactivation instead.
+ */
+export async function deleteOrganization(id) {
+  const lockSql = db().driver === 'postgres'
+    ? 'SELECT id, code, name FROM organizations WHERE id = ? FOR UPDATE'
+    : 'SELECT id, code, name FROM organizations WHERE id = ?';
+  return db().tx(async (t) => {
+    const org = await t.get(lockSql, [id]);
+    if (!org) throw ApiError.notFound('Organization not found.');
+    const dependencies = await organizationDependencies(id, t);
+    const blockers = organizationDeletionBlockers(dependencies);
+    if (blockers.length) {
+      throw ApiError.conflict(
+        'This organization has records that must be preserved, so it cannot be deleted. Deactivate it instead to hide it from the storefront.',
+        { organization: 'Deactivate to hide the organization while keeping every record.', blockers, counts: dependencies, alternative: 'deactivate' },
+      );
+    }
+    const res = await t.run('DELETE FROM organizations WHERE id = ?', [id]);
+    if (res.changes === 0) throw ApiError.notFound('Organization not found.');
+    return { deleted: true, id: org.id, code: org.code, name: org.name };
+  });
 }
 
 // ---------------------------------------------------------------------------
