@@ -80,15 +80,32 @@ const DEMO_PASSWORD = config.seedPassword;
 const hash = bcrypt.hashSync(DEMO_PASSWORD, 10);
 
 await db().tx(async (t) => {
-  await t.exec(`
-    DELETE FROM activity_logs; DELETE FROM network_incidents; DELETE FROM network_links;
-    DELETE FROM device_maintenance; DELETE FROM device_metrics; DELETE FROM ip_addresses;
-    DELETE FROM devices; DELETE FROM vlans;
-    DELETE FROM notifications; DELETE FROM order_status_history; DELETE FROM order_items;
-    DELETE FROM orders; DELETE FROM cart_items; DELETE FROM pickup_locations;
-    DELETE FROM product_images; DELETE FROM product_variants; DELETE FROM products;
-    DELETE FROM sessions; DELETE FROM users; DELETE FROM organizations;
-  `);
+  if (config.databaseUrl) {
+    // Postgres: TRUNCATE ... RESTART IDENTITY so a re-seed yields the same ids
+    // as a brand-new database (plain DELETE FROM left the identity sequences
+    // climbing, and ids are what the fixtures and tests key on).
+    await t.exec(`
+      TRUNCATE TABLE activity_logs, incident_events, network_incidents, network_links,
+        device_maintenance, device_metrics, ip_addresses, devices, vlans,
+        notifications, order_status_history, order_items, orders, cart_items,
+        pickup_locations, product_images, product_variants, products,
+        sessions, users, organizations
+      RESTART IDENTITY CASCADE
+    `);
+  } else {
+    await t.exec(`
+      DELETE FROM activity_logs; DELETE FROM incident_events; DELETE FROM network_incidents; DELETE FROM network_links;
+      DELETE FROM device_maintenance; DELETE FROM device_metrics; DELETE FROM ip_addresses;
+      DELETE FROM devices; DELETE FROM vlans;
+      DELETE FROM notifications; DELETE FROM order_status_history; DELETE FROM order_items;
+      DELETE FROM orders; DELETE FROM cart_items; DELETE FROM pickup_locations;
+      DELETE FROM product_images; DELETE FROM product_variants; DELETE FROM products;
+      DELETE FROM sessions; DELETE FROM users; DELETE FROM organizations;
+    `);
+    // Reset AUTOINCREMENT counters the same way (the table exists once any row
+    // was ever inserted; ignore the error on a database where it never did).
+    try { await t.exec('DELETE FROM sqlite_sequence'); } catch { /* no sequence table yet */ }
+  }
 
   // ---- Organisations ------------------------------------------------------
   // Shared with the catalog-only production seed; see database/catalog.js.

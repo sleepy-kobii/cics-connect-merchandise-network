@@ -19,12 +19,6 @@ const STATUS_NOTES = {
   cancelled: 'Order cancelled.',
 };
 
-async function nextOrderCode() {
-  const row = await db().get("SELECT order_code FROM orders WHERE order_code LIKE 'CC-%' ORDER BY CAST(SUBSTR(order_code,4) AS INTEGER) DESC LIMIT 1", []);
-  const next = row ? Number(row.order_code.slice(3)) + 1 : 1001;
-  return `CC-${next}`;
-}
-
 function mapOrder(row, items, history, pickup, org) {
   return {
     id: row.id,
@@ -104,8 +98,18 @@ export async function createOrder(userId, { pickupLocationId, contactName, conta
   }
 }
 
+/**
+ * Order codes come from `MAX(code) + 1`. Must run on the transaction handle so
+ * that a second order created in the same transaction sees the first one.
+ */
+async function nextOrderCode(t) {
+  const row = await t.get("SELECT order_code FROM orders WHERE order_code LIKE 'CC-%' ORDER BY CAST(SUBSTR(order_code,4) AS INTEGER) DESC LIMIT 1", []);
+  const next = row ? Number(row.order_code.slice(3)) + 1 : 1001;
+  return `CC-${next}`;
+}
+
 async function createOrderOnce(userId, { pickupLocationId, contactName, contactEmail, contactMobile }) {
-  const orderId = await db().tx(async (t) => {
+  const orderIds = await db().tx(async (t) => {
     const userIdRow = await t.get('SELECT id, role FROM users WHERE id = ?', [userId]);
     if (!userIdRow) throw ApiError.notFound('User not found.');
 
@@ -123,53 +127,77 @@ async function createOrderOnce(userId, { pickupLocationId, contactName, contactE
     const pickup = await t.get("SELECT * FROM pickup_locations WHERE id = ? AND status = 'active'", [pickupLocationId]);
     if (!pickup) throw ApiError.unprocessable('Select a valid pickup location.', { pickupLocationId: 'Required.' });
 
-    // An order belongs to one organization; mixed carts are split is out of scope,
-    // so we reject rather than silently create a confusing order.
-    const orgIds = [...new Set(cartRows.map((r) => r.organization_id))];
-    if (orgIds.length > 1) {
-      throw ApiError.conflict('Your cart contains items from more than one organization. Please check out one organization at a time.');
-    }
-
-    let subtotal = 0;
+    // Validate every line BEFORE writing anything, so an invalid line leaves no
+    // partial orders behind (the transaction would roll back anyway; this keeps
+    // the error message first and the work minimal).
     for (const line of cartRows) {
       if (line.status !== 'active') throw ApiError.conflict(`${line.name} is no longer available.`);
       if (line.quantity > line.stock_qty) throw ApiError.conflict(`Only ${line.stock_qty} of ${line.name} left in stock.`);
-      subtotal += line.base_price * line.quantity;
     }
-    const total = subtotal;
 
-    const orderCode = await nextOrderCode();
-    const info = await t.run(`
+    // A cart may span several organizations (the checkout page recommends items
+    // from each). An order belongs to exactly one organization — that is what
+    // keeps organization-scoped admins to their own orders — so the cart is
+    // split into ONE ORDER PER ORGANIZATION. All of them are created inside this
+    // single transaction: either every order is placed, stock deducted and the
+    // cart cleared, or none of it happens.
+    const linesByOrg = new Map();
+    for (const line of cartRows) {
+      if (!linesByOrg.has(line.organization_id)) linesByOrg.set(line.organization_id, []);
+      linesByOrg.get(line.organization_id).push(line);
+    }
+
+    const INSERT_ORDER = `
       INSERT INTO orders (order_code, user_id, organization_id, pickup_location_id, status,
                           subtotal, discount, delivery_fee, total, contact_name, contact_email, contact_mobile)
       VALUES (?,?,?,?,'processing',?,0,0,?,?,?,?)
-    `, [orderCode, userId, orgIds[0], pickup.id, subtotal, total, contactName, contactEmail, contactMobile]);
-    const orderId = Number(info.lastInsertRowid);
-
+    `;
     const INSERT_ITEM = `
       INSERT INTO order_items (order_id, variant_id, product_name, variant_label, unit_price, quantity, line_total)
       VALUES (?,?,?,?,?,?,?)
     `;
     const DECREMENT = 'UPDATE product_variants SET stock_qty = stock_qty - ? WHERE id = ? AND stock_qty >= ?';
 
-    for (const line of cartRows) {
-      await t.run(INSERT_ITEM, [orderId, line.variant_id, line.name, `${line.size} / ${line.color}`,
-        line.base_price, line.quantity, line.base_price * line.quantity]);
-      const res = await t.run(DECREMENT, [line.quantity, line.variant_id, line.quantity]);
-      // Defensive: if another transaction won the race, roll everything back.
-      if (res.changes === 0) throw ApiError.conflict(`Stock for ${line.name} changed. Please review your cart.`);
+    const createdIds = [];
+    for (const [orgId, lines] of [...linesByOrg.entries()].sort((a, b) => a[0] - b[0])) {
+      const subtotal = lines.reduce((sum, line) => sum + line.base_price * line.quantity, 0);
+      const orderCode = await nextOrderCode(t);
+      const info = await t.run(INSERT_ORDER,
+        [orderCode, userId, orgId, pickup.id, subtotal, subtotal, contactName, contactEmail, contactMobile]);
+      const orderId = Number(info.lastInsertRowid);
+
+      for (const line of lines) {
+        await t.run(INSERT_ITEM, [orderId, line.variant_id, line.name, `${line.size} / ${line.color}`,
+          line.base_price, line.quantity, line.base_price * line.quantity]);
+        const res = await t.run(DECREMENT, [line.quantity, line.variant_id, line.quantity]);
+        // Defensive: if another transaction won the race, roll everything back.
+        if (res.changes === 0) throw ApiError.conflict(`Stock for ${line.name} changed. Please review your cart.`);
+      }
+
+      await t.run('INSERT INTO order_status_history (order_id, status, note, changed_by) VALUES (?,?,?,?)',
+        [orderId, 'processing', STATUS_NOTES.processing, userId]);
+      await t.run(`INSERT INTO notifications (user_id, type, title, message, link_url) VALUES (?,?,?,?,?)`,
+        [userId, 'order', `Order ${orderCode} placed`, 'Your order is pending preparation by the organization.', `/orders/${orderCode}`]);
+      createdIds.push(orderId);
     }
 
-    await t.run('INSERT INTO order_status_history (order_id, status, note, changed_by) VALUES (?,?,?,?)', [orderId, 'processing', STATUS_NOTES.processing, userId]);
+    // Only after every order succeeded is the cart emptied.
     await t.run('DELETE FROM cart_items WHERE user_id = ?', [userId]);
-
-    await t.run(`INSERT INTO notifications (user_id, type, title, message, link_url)
-                  VALUES (?,?,?,?,?)`, [userId, 'order', `Order ${orderCode} placed`, 'Your order is now being processed.', `/orders/${orderCode}`]);
-
-    return orderId;
+    return createdIds;
   });
 
-  return getOrderForUser(userId, orderId);
+  const orders = [];
+  for (const id of orderIds) orders.push(await getOrderForUser(userId, id));
+  // Response stays backward compatible: the first (lowest organization id)
+  // order's fields sit at the top level exactly as before, and the full set is
+  // reported alongside for multi-organization checkouts.
+  const [primary] = orders;
+  return {
+    ...primary,
+    orderCount: orders.length,
+    orderCodes: orders.map((o) => o.orderCode),
+    orders: orders.map((o) => ({ orderCode: o.orderCode, organization: o.organization, total: o.total, statusLabel: o.statusLabel })),
+  };
 }
 
 async function findOrderRow(orderId) {

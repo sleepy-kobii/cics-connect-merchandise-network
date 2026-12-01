@@ -107,7 +107,11 @@ export async function orderTrackingPage({ outlet, params }) {
   wireLayoutEvents(outlet);
 
   const container = outlet.querySelector('.container');
-  const justPlaced = new URLSearchParams(location.search).get('placed') === '1';
+  const query = new URLSearchParams(location.search);
+  const justPlaced = query.get('placed') === '1';
+  // A cart spanning several organizations is checked out as one order per
+  // organization; the confirmation lists every order code that was created.
+  const siblingCodes = (params.get('codes') ?? '').split(',').map((c) => c.trim()).filter(Boolean);
 
   let order;
   try {
@@ -137,7 +141,12 @@ export async function orderTrackingPage({ outlet, params }) {
 
   container.innerHTML = `
     ${justPlaced ? `<div class="alert alert--info">${iconSvg('checkCircle')}
-      <span><strong>Order placed successfully.</strong> Keep your order code — you will need it at the pickup counter.</span></div>` : ''}
+      <span><strong>${siblingCodes.length > 1 ? `${siblingCodes.length} orders placed successfully` : 'Order placed successfully'}.</strong>
+        ${siblingCodes.length > 1
+          ? `Your cart contained items from ${siblingCodes.length} organizations, so one order was created for each:
+             ${siblingCodes.map((code) => `<a href="/orders/${encodeURIComponent(code)}" data-link style="font-weight:700">${esc(code)}</a>`).join(', ')}. `
+          : 'Keep your order code — '}
+        You will need each order code at the pickup counter.</span></div>` : ''}
 
     <div class="track-head">
       <div style="flex:1;min-width:220px">

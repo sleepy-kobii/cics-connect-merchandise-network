@@ -254,14 +254,23 @@ export async function cartPage({ outlet }) {
           contactEmail: body.querySelector('#contactEmail').value.trim(),
           contactMobile: body.querySelector('#contactMobile').value.trim(),
         });
-        toast(`Order ${order.orderCode} placed!`, 'success');
         refreshCartBadge(outlet);
-        navigate(`/orders/${order.orderCode}?placed=1`);
+        if (order.orderCount > 1) {
+          // Mixed-organization cart: the server created one order per organization
+          // in a single transaction; send the student to the first and list all.
+          toast(`${order.orderCount} orders placed — one per organization.`, 'success');
+          navigate(`/orders/${order.orderCode}?placed=1&codes=${encodeURIComponent(order.orderCodes.join(','))}`);
+        } else {
+          toast(`Order ${order.orderCode} placed!`, 'success');
+          navigate(`/orders/${order.orderCode}?placed=1`);
+        }
       } catch (err) {
         if (err.fields) {
           const first = Object.keys(err.fields)[0];
           body.querySelector(`#${first}`)?.classList.add('is-invalid');
         }
+        // Replace any previous error instead of stacking a new one per attempt.
+        body.querySelector('#checkout-form .alert--error')?.remove();
         body.querySelector('#checkout-form').insertAdjacentHTML('afterbegin',
           `<div class="alert alert--error">${iconSvg('alert')}<span>${esc(err.message)}</span></div>`);
         button.disabled = false;

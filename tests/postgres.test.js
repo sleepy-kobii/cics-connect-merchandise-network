@@ -70,12 +70,23 @@ async function addToCart(token, variantId, quantity) {
   });
 }
 
+// Resolve an active pickup location instead of assuming id 1 — identity
+// sequences survive a re-seed, so a hard-coded id is not stable.
+let pickupLocationId = null;
+async function resolvePickupLocation() {
+  if (pickupLocationId) return pickupLocationId;
+  const rows = await q("SELECT id FROM pickup_locations WHERE status = 'active' ORDER BY id LIMIT 1");
+  pickupLocationId = rows[0]?.id ?? null;
+  return pickupLocationId;
+}
+
 async function checkout(token, label) {
+  const locationId = await resolvePickupLocation();
   const res = await fetch(`${BASE}/api/orders`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
     body: JSON.stringify({
-      pickupLocationId: 1,
+      pickupLocationId: locationId,
       contactName: label,
       contactEmail: `${label.toLowerCase()}@cics.edu.ph`,
       contactMobile: '09171234567',
