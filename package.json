@@ -9,8 +9,8 @@
     "node": ">=20"
   },
   "scripts": {
-   "start": "node -r dotenv/config server/index.js",
-"dev": "node -r dotenv/config --watch server/index.js",
+    "start": "node -r dotenv/config server/index.js",
+    "dev": "node -r dotenv/config --watch server/index.js",
     "seed": "node database/seed.js",
     "seed:catalog": "node database/seed.js --catalog-only",
     "reset": "node database/reset.js",
@@ -23,11 +23,15 @@
     "test:storage": "node tests/storage.test.js",
     "test:migration": "node tests/migration.test.js",
     "test:setup": "node tests/setup.test.js",
-    "test:browser": "node tests/browser/ui.test.mjs && node tests/browser/interaction.test.mjs && node tests/browser/selection-workflow.mjs && node tests/browser/qa-test.mjs && node tests/browser/role-switch-test.mjs && node tests/browser/cart-lines-test.mjs && node tests/browser/notif-audit.mjs && node tests/browser/password-reset.mjs",
+    "test:browser": "node tests/browser/ui.test.mjs && node tests/browser/interaction.test.mjs && node tests/browser/selection-workflow.mjs && node tests/browser/qa-test.mjs && node tests/browser/role-switch-test.mjs && node tests/browser/cart-lines-test.mjs && node tests/browser/notif-audit.mjs && node tests/browser/password-reset.mjs && node tests/browser/organizations.test.mjs",
     "test:postgres": "node tests/postgres.test.js",
     "test:regression": "node tests/regression.test.js",
     "test:migrate-check": "node tests/migrate-check.test.js",
-    "test:rls": "node tests/rls.test.js"
+    "test:rls": "node tests/rls.test.js",
+    "test:organizations": "node tests/organizations.test.js",
+    "test:startup-guard": "node tests/startup-guard.test.js",
+    "test:security": "node tests/security.test.js",
+    "test:storage:staging": "node tests/staging/storage-staging.mjs"
   },
   "dependencies": {
     "bcryptjs": "^3.0.2",

@@ -18,7 +18,12 @@
  *   3. after the schema's guarded REVOKE, the roles have no privileges at all and
  *      even SELECT is denied — the privilege layer;
  *   4. the application's own service layer (owner role) still writes and reads the
- *      timeline: acknowledge → note → resolve all land in incident_events.
+ *      timeline: acknowledge → note → resolve all land in incident_events;
+ *   5. service-role review: a role with BYPASSRLS plus granted privileges (what
+ *      Supabase's service_role is) is NOT stopped by RLS or REVOKE — expected, and
+ *      the reason the service key must never leave the server. The suite asserts
+ *      statically that the key is referenced only by the Storage service (never by
+ *      the database layer) and never by any client file.
  *
  * Refuses to run unless PG_ADMIN_URL points at localhost/127.0.0.1. Creates and
  * drops its own scratch database; creates anon/authenticated roles only if the
@@ -169,6 +174,53 @@ try {
     // restore the incident the suite acknowledged/resolved so later suites see seed state
     await db().run(`UPDATE network_incidents SET status = 'open', assignee_id = NULL, acknowledged_at = NULL, resolved_at = NULL, resolution_notes = '' WHERE id = ?`, [openIncident.id]);
     await db().run('DELETE FROM network_incidents WHERE id = ?', [created.id]);
+  }
+
+  /* ------------------------------------------- 5. service-role review (BYPASSRLS) */
+  console.log('\n  Service-role review (BYPASSRLS role with granted privileges)');
+  {
+    const SVC = 'cics_svc_like';
+    await withAdmin(`DROP ROLE IF EXISTS ${SVC}`);
+    await withAdmin(`CREATE ROLE ${SVC} NOLOGIN BYPASSRLS`);
+    createdRoles.push(SVC);
+    // Supabase's default privileges grant service_role ALL on public tables.
+    await withScratch(`GRANT ALL ON public.incident_events TO ${SVC}`);
+    const c = new pg.Client({ connectionString: SCRATCH_URL });
+    await c.connect();
+    try {
+      await c.query('BEGIN');
+      await c.query(`SET LOCAL ROLE ${SVC}`);
+      const visible = (await c.query('SELECT COUNT(*)::int AS c FROM incident_events')).rows[0].c;
+      let inserted = null;
+      try {
+        const r = await c.query("INSERT INTO incident_events (incident_id, event_type, note) VALUES ($1, 'note', 'svc probe')", [openIncident.id]);
+        inserted = r.rowCount;
+      } catch (err) { inserted = `rejected: ${err.code}`; }
+      await c.query('ROLLBACK');
+      check('a BYPASSRLS role with grants reads incident events (documented: RLS cannot stop the service role)', visible >= 1, `visible=${visible}`);
+      check('a BYPASSRLS role with grants can insert (rolled back) — the service key must stay server-side', inserted === 1, String(inserted));
+    } finally { await c.end(); }
+
+    // Static review: where the service key is referenced.
+    const { readdirSync, statSync } = await import('node:fs');
+    const walk = (dir) => readdirSync(dir).flatMap((n) => {
+      const p = join(dir, n);
+      return statSync(p).isDirectory() ? walk(p) : [p];
+    });
+    const usesKey = (files) => files.filter((f) => /supabaseServiceKey|SERVICE_ROLE_KEY/.test(readFileSync(f, 'utf8')));
+    const clientFiles = walk(join(ROOT, 'client'));
+    const serverFiles = walk(join(ROOT, 'server'));
+    const apiFiles = walk(join(ROOT, 'api'));
+    const keyInClient = usesKey(clientFiles).filter((f) => !/Image storage is not configured/.test(readFileSync(f, 'utf8')));
+    check('no client file reads the service key (only a UI message names the variable)', keyInClient.length === 0, keyInClient.join(', '));
+    const keyInServer = usesKey(serverFiles).map((f) => f.slice(ROOT.length + 1)).sort();
+    check('server references the key only in config/env.js and services/storage.service.js',
+      JSON.stringify(keyInServer) === JSON.stringify(['server/config/env.js', 'server/services/storage.service.js']), keyInServer.join(', '));
+    check('api/ handler never references the key', usesKey(apiFiles).length === 0);
+    const storageSrc = readFileSync(join(ROOT, 'server', 'services', 'storage.service.js'), 'utf8');
+    check('storage service calls only the Storage API (/storage/v1/), never the data API (/rest/v1/)', /\/storage\/v1\//.test(storageSrc) && !/\/rest\/v1\//.test(storageSrc));
+    const dbSrc = ['server/db/index.js', 'server/db/postgres.js', 'server/db/sqlite.js', 'server/db/migrations.js'].map((f) => readFileSync(join(ROOT, f), 'utf8')).join('\n');
+    check('database layer never references the service key (connects with DATABASE_URL only)', !/supabaseServiceKey|SERVICE_ROLE_KEY/.test(dbSrc));
   }
 
   await closeDatabase();
