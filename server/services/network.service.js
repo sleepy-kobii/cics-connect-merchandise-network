@@ -27,10 +27,10 @@ export async function deviceSummary() {
 export async function listDevices({ q, type, status, location, page = 1, limit = 20 }) {
   const where = [];
   const params = [];
-  if (q) { where.push('(d.hostname LIKE ? ESCAPE \'\\\' OR d.device_name LIKE ? ESCAPE \'\\\' OR d.mac_address LIKE ? ESCAPE \'\\\')'); params.push(likeTerm(q), likeTerm(q), likeTerm(q)); }
+  if (q) { where.push('(d.hostname ILIKE ? ESCAPE \'\\\' OR d.device_name ILIKE ? ESCAPE \'\\\' OR d.mac_address ILIKE ? ESCAPE \'\\\')'); params.push(likeTerm(q), likeTerm(q), likeTerm(q)); }
   if (type) { where.push('d.device_type = ?'); params.push(type); }
   if (status) { where.push('d.status = ?'); params.push(status); }
-  if (location) { where.push('d.location LIKE ? ESCAPE \'\\\''); params.push(likeTerm(location)); }
+  if (location) { where.push('d.location ILIKE ? ESCAPE \'\\\''); params.push(likeTerm(location)); }
 
   const clause = where.length ? `WHERE ${where.join(' AND ')}` : '';
   const total = (await db().get(`SELECT COUNT(*) AS n FROM devices d ${clause}`, [...params])).n;
@@ -217,7 +217,7 @@ export async function metricWarnings() {
 export async function listIncidents({ q, severity, status, page = 1, limit = 20 }) {
   const where = [];
   const params = [];
-  if (q) { where.push('(i.incident_code LIKE ? ESCAPE \'\\\' OR i.title LIKE ? ESCAPE \'\\\')'); params.push(likeTerm(q), likeTerm(q)); }
+  if (q) { where.push('(i.incident_code ILIKE ? ESCAPE \'\\\' OR i.title ILIKE ? ESCAPE \'\\\')'); params.push(likeTerm(q), likeTerm(q)); }
   if (severity) { where.push('i.severity = ?'); params.push(severity); }
   if (status) { where.push('i.status = ?'); params.push(status); }
   const clause = where.length ? `WHERE ${where.join(' AND ')}` : '';
@@ -403,7 +403,7 @@ export async function updateIncidentStatus(id, status, { actorId = null, assigne
 export async function listIpAddresses({ q, vlanId, status, page = 1, limit = 20 }) {
   const where = [];
   const params = [];
-  if (q) { where.push('(ip.ip_address LIKE ? ESCAPE \'\\\' OR ip.mac_address LIKE ? ESCAPE \'\\\' OR d.hostname LIKE ? ESCAPE \'\\\')'); params.push(likeTerm(q), likeTerm(q), likeTerm(q)); }
+  if (q) { where.push('(ip.ip_address ILIKE ? ESCAPE \'\\\' OR ip.mac_address ILIKE ? ESCAPE \'\\\' OR d.hostname ILIKE ? ESCAPE \'\\\')'); params.push(likeTerm(q), likeTerm(q), likeTerm(q)); }
   if (vlanId) { where.push('v.vlan_id = ?'); params.push(vlanId); }
   if (status) { where.push('ip.status = ?'); params.push(status); }
   const clause = where.length ? `WHERE ${where.join(' AND ')}` : '';

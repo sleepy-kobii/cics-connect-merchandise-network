@@ -64,7 +64,7 @@ export async function listProducts({ q, org, category, availability, sort = 'fea
   const where = ["p.status = 'active'", "o.status = 'active'"];
   const params = [];
 
-  if (q) { where.push('(p.name LIKE ? ESCAPE \'\\\' OR p.description LIKE ? ESCAPE \'\\\' OR o.code LIKE ? ESCAPE \'\\\')'); params.push(likeTerm(q), likeTerm(q), likeTerm(q)); }
+  if (q) { where.push('(p.name ILIKE ? ESCAPE \'\\\' OR p.description ILIKE ? ESCAPE \'\\\' OR o.code ILIKE ? ESCAPE \'\\\')'); params.push(likeTerm(q), likeTerm(q), likeTerm(q)); }
   if (org) { where.push('o.code = ?'); params.push(org); }
   if (category) { where.push('p.category = ?'); params.push(category); }
 

@@ -138,7 +138,7 @@ export async function lowStock(limit = 5, { organizationId = null } = {}) {
 export async function listProducts({ q, orgCode, status = 'active', page = 1, limit = 20, organizationId = null }) {
   const where = ['1=1'];
   const params = [];
-  if (q) { where.push('(p.name LIKE ? ESCAPE \'\\\' OR p.slug LIKE ? ESCAPE \'\\\')'); params.push(likeTerm(q), likeTerm(q)); }
+  if (q) { where.push('(p.name ILIKE ? ESCAPE \'\\\' OR p.slug ILIKE ? ESCAPE \'\\\')'); params.push(likeTerm(q), likeTerm(q)); }
   if (orgCode) { where.push('o.code = ?'); params.push(orgCode); }
   if (status !== 'all') { where.push('p.status = ?'); params.push(status); }
   if (organizationId !== null && organizationId !== undefined) { where.push('p.organization_id = ?'); params.push(Number(organizationId)); }
@@ -358,7 +358,7 @@ export async function deleteVariant(productId, variantId, { organizationId = nul
 export async function listOrders({ q, status, orgCode, page = 1, limit = 20, organizationId = null }) {
   const where = ['1=1'];
   const params = [];
-  if (q) { where.push('(o.order_code LIKE ? ESCAPE \'\\\' OR u.first_name LIKE ? ESCAPE \'\\\' OR u.last_name LIKE ? ESCAPE \'\\\')'); params.push(likeTerm(q), likeTerm(q), likeTerm(q)); }
+  if (q) { where.push('(o.order_code ILIKE ? ESCAPE \'\\\' OR u.first_name ILIKE ? ESCAPE \'\\\' OR u.last_name ILIKE ? ESCAPE \'\\\')'); params.push(likeTerm(q), likeTerm(q), likeTerm(q)); }
   if (status) { where.push('o.status = ?'); params.push(status); }
   if (orgCode) { where.push('org.code = ?'); params.push(orgCode); }
   if (organizationId !== null && organizationId !== undefined) { where.push('o.organization_id = ?'); params.push(Number(organizationId)); }
@@ -559,7 +559,7 @@ export async function listUsers({ q, role, orgCode, status, page = 1, limit = 20
   const orderBy = `${USER_SORTS[sort] ?? USER_SORTS.id} ${String(dir).toLowerCase() === 'desc' ? 'DESC' : 'ASC'}`;
   const where = ['1=1'];
   const params = [];
-  if (q) { where.push('(u.first_name LIKE ? ESCAPE \'\\\' OR u.last_name LIKE ? ESCAPE \'\\\' OR u.email LIKE ? ESCAPE \'\\\' OR u.user_code LIKE ? ESCAPE \'\\\')'); params.push(likeTerm(q), likeTerm(q), likeTerm(q), likeTerm(q)); }
+  if (q) { where.push('(u.first_name ILIKE ? ESCAPE \'\\\' OR u.last_name ILIKE ? ESCAPE \'\\\' OR u.email ILIKE ? ESCAPE \'\\\' OR u.user_code ILIKE ? ESCAPE \'\\\')'); params.push(likeTerm(q), likeTerm(q), likeTerm(q), likeTerm(q)); }
   if (role) { where.push('u.role = ?'); params.push(role); }
   if (orgCode) { where.push('o.code = ?'); params.push(orgCode); }
   if (status) { where.push('u.status = ?'); params.push(status); }

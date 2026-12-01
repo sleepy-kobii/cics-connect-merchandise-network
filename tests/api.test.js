@@ -74,6 +74,12 @@ async function main() {
     filtered.json?.data?.every((p) => p.organization.code === 'JPCS'));
 
   const search = await api('/api/products?q=hoodie');
+  // Search must ignore case on BOTH dialects (PostgreSQL LIKE is case-sensitive;
+  // the services use ILIKE and the SQLite shim maps it back to LIKE).
+  const upper = await api('/api/products?q=HOODIE');
+  const mixed = await api('/api/products?q=HoOdIe');
+  check('catalog search ignores case (uppercase query)', upper.status === 200 && upper.json?.data?.length === search.json?.data?.length && search.json.data.length > 0, `${search.json?.data?.length} vs ${upper.json?.data?.length}`);
+  check('catalog search ignores case (mixed-case query)', mixed.json?.data?.length === search.json?.data?.length);
   check('search finds the hoodie',
     search.json?.data?.some((p) => /hoodie/i.test(p.name)));
 
@@ -380,6 +386,10 @@ async function main() {
 
   section('10. Users & organizations');
   const users = await api('/api/admin/users?role=student', { token: superToken });
+  const usersUpper = await api('/api/admin/users?q=JAMIE', { token: superToken });
+  check('admin user search ignores case', usersUpper.status === 200 && usersUpper.json?.data?.items?.length >= 1 && /jamie/i.test(usersUpper.json.data.items[0].first_name + usersUpper.json.data.items[0].email));
+  const ordersLower = await api('/api/admin/orders?q=cc-10', { token: superToken });
+  check('admin order search ignores case (lowercase order code)', ordersLower.status === 200 && (ordersLower.json?.data?.items ?? ordersLower.json?.data ?? []).length > 0);
   check('user list filtered by role', users.json?.data?.items?.every((u) => u.role === 'student'));
   check('user stats present', typeof users.json?.data?.stats?.students === 'number');
 
