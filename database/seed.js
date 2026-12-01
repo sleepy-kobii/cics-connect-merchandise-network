@@ -1,24 +1,43 @@
-// Seeds the database.
+// Seeds the database with the DEVELOPMENT DEMO DATASET.
 //
-//   npm run seed:catalog   production-safe: organisations + merchandise only,
-//                          no accounts, orders or network records
 //   npm run seed           demo dataset for local development
 //   npm run reset          demo dataset, deleting the SQLite file first
+//   npm run seed:catalog   production-safe catalogue only → database/seed-catalog.js
 //
-// Nothing here runs automatically on boot, so a deployed instance starts empty
-// and is set up through /setup.
+// This programme is never run against production: it TRUNCATEs/DELETEs every
+// table and installs fake students, administrators, orders and network records.
+// The merchandise-only install for a new production database lives in its own
+// file, database/seed-catalog.js, which is additive and never deletes anything.
+//
+// Nothing here runs automatically on boot, so a deployed instance starts with
+// whatever `seed:catalog` installed and the first account is created at /setup.
+import { spawnSync } from 'node:child_process';
 import { mkdirSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import bcrypt from 'bcryptjs';
 import { initDatabase, db, closeDatabase } from '../server/db/index.js';
 import { config } from '../server/config/env.js';
-import { insertCatalog, insertOrganizations, insertProducts } from './catalog.js';
+import { insertOrganizations, insertProducts } from './catalog.js';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 
 const FRESH = process.argv.includes('--fresh');
 const FORCE = process.argv.includes('--force');
+
+// `--catalog-only` used to be implemented here, a few lines above the TRUNCATE
+// that wipes the database for the demo dataset. It now forwards to the
+// dedicated, additive catalogue programme so the production path has no code
+// in common with this one.
+if (process.argv.includes('--catalog-only')) {
+  const forwarded = process.argv.slice(2).filter((a) => a !== '--catalog-only');
+  const result = spawnSync(process.execPath, [join(ROOT, 'database', 'seed-catalog.js'), ...forwarded], {
+    cwd: ROOT,
+    stdio: 'inherit',
+    env: process.env,
+  });
+  process.exit(result.status ?? 1);
+}
 
 // Refuse to touch production data by accident.
 if (config.isProduction && !FORCE) {
@@ -39,30 +58,7 @@ if (FRESH && !config.databaseUrl) {
 }
 if (!config.databaseUrl) mkdirSync(dirname(config.dbPath), { recursive: true });
 
-// `npm run seed:catalog` installs the merchandise catalogue and the four
-// student organisations, then stops. No users, orders or network records are
-// written, so this is safe to run against production.
-const CATALOG_ONLY = process.argv.includes('--catalog-only');
-
 await initDatabase();
-
-if (CATALOG_ONLY) {
-  const planted = await db().get('SELECT COUNT(*) AS n FROM products', []);
-  if (planted.n > 0) {
-    console.log(`Catalog already present (${planted.n} products). Nothing to do.`);
-    await closeDatabase();
-    process.exit(0);
-  }
-  await db().tx(async (t) => {
-    await insertCatalog(t);
-  });
-  const products = await db().get('SELECT COUNT(*) AS n FROM products', []);
-  const orgs = await db().get('SELECT COUNT(*) AS n FROM organizations', []);
-  console.log(`Catalog seeded: ${orgs.n} organisations, ${products.n} products.`);
-  console.log('No user accounts were created. Finish setup at /setup.');
-  await closeDatabase();
-  process.exit(0);
-}
 
 const existing = await db().get('SELECT COUNT(*) AS n FROM users', []);
 if (existing.n > 0 && !FORCE && !FRESH) {

@@ -5,6 +5,13 @@
  * content — organisations sell these — so a production install seeds the
  * catalogue while skipping the fake students, orders and network records.
  *
+ * Two consumers, two write strategies for the same data:
+ *   database/seed.js           demo dataset — insertOrganizations/insertProducts
+ *                              below, plain inserts into an emptied database;
+ *   database/seed-catalog.js   production install — additive and idempotent,
+ *                              inserts only organisations/products that are
+ *                              missing and never updates an existing row.
+ *
  * Shape: [orgCode, name, slug, description, category, priceInCentavos, variants]
  * where each variant is [size, color, stock].
  */
@@ -78,11 +85,4 @@ export async function insertProducts(t, org) {
   }
 
   return { productIds };
-}
-
-/** Convenience for a fresh install: organisations followed by merchandise. */
-export async function insertCatalog(t) {
-  const org = await insertOrganizations(t);
-  const { productIds } = await insertProducts(t, org);
-  return { org, productIds };
 }
