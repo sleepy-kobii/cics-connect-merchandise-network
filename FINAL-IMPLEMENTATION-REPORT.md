@@ -211,6 +211,91 @@ Browser — all 25 Playwright suites (Chromium): **487 PASS / 0 FAIL / 6 BLOCKED
 
 **Not performed:** anything against production; the Storage staging network checks (no staging project/credentials); `empty-ui` against a super-admin-less database.
 
+### 4.7 Catalogue-only production initialisation (commit after `496da0b`) — "catalogue live on day one, no demo accounts, no demo transactions"
+
+**Requirement.** After deployment the production site must show the existing merchandise catalogue and organisations immediately, with **no demo accounts and no demo transactions**; the first Super admin must come from the existing secure `/setup` flow; real Admins are created by that Super admin; students register themselves. The sample merchandise stays — it is the intended initial catalogue — but the demo dataset must never reach production.
+
+**What inspection found (before any change).**
+
+* `npm run seed:catalog` existed as `database/seed.js --catalog-only`: the catalogue branch lived in the same file as the demo dataset, a few lines above the `TRUNCATE … RESTART IDENTITY CASCADE` / `DELETE FROM …` block that wipes the database for the demo data, gated only by a flag. It also needed `--force` under `NODE_ENV=production` — the same flag that lets the demo seed wipe a database.
+* It was all-or-nothing: with any product already present it printed `Catalog already present … Nothing to do` and inserted nothing. Production holds one placeholder product (`"1"`), so on the real database it would have installed **no catalogue at all**.
+* Its inserts were unconditional (`INSERT INTO organizations …` without a key check), so a database with a colliding `code`/`slug` would have failed inside the transaction.
+* No build/`postinstall`/boot hook seeds anything: `vercel.json` has no build command and `package.json` has no install hooks; `initDatabase()` only migrates/verifies the schema. So a Vercel deployment creates no accounts and no transactions by construction — confirmed, not assumed.
+* `server/config/env.js` already fails fast: `NODE_ENV=production` without a `postgres://` `DATABASE_URL` throws (`Invalid environment configuration`), and the same applies on Vercel. **There is no SQLite fallback in production.**
+
+**What was implemented.**
+
+| File | Change |
+|---|---|
+| `database/seed-catalog.js` **(new)** | Standalone, additive catalogue programme. Same data module as the demo seed (`database/catalog.js` — one source of truth for the 4 organisations and 12 products), different write strategy: organisations inserted only when `code` is missing, products only when `slug` is missing, variants (natural key `sku`, UNIQUE) and the bundled image reference only for products **this run created**. Never `UPDATE`/`DELETE`. Guards: `NODE_ENV=production` requires `--confirm-production`; rejects the demo seed's `--force`/`--fresh`/`--catalog-only`; refuses production/Vercel without `DATABASE_URL`; `--dry-run` runs the plan and rolls back (throws inside `tx()` — both adapters roll back). Prints before/after counts of users and orders so an operator can see they are unchanged. |
+| `database/seed.js` | `--catalog-only` now **forwards** to `database/seed-catalog.js` (`spawnSync`, same argv/env, exit code propagated) instead of implementing the catalogue path itself; header rewritten to state this is the demo dataset programme and never for production. The destructive demo path is unchanged. |
+| `database/catalog.js` | Removed the now-unused non-idempotent `insertCatalog()` helper; header documents the two consumers and their different write strategies. Data unchanged. |
+| `package.json` | `seed:catalog` → `database/seed-catalog.js`; new `test:catalog-seed`. |
+| `tests/catalog-seed.test.js` **(new)** | 73 assertions per dialect (SQLite scratch file; PostgreSQL disposable database when run with `--pg`, schema pre-applied with `database/migrate.js` as a separate step). Covers the ten required scenarios, see below. |
+| Docs | `README.md` §18/§19/§22, `DEPLOYMENT.md` §2c-1/§4e/§6, `PRODUCTION-MIGRATION-PLAN.md` §4.1 + steps 5a/5b, `PRODUCTION-VERIFICATION.md` fourth addendum, `CICS-Connect-AUDIT-REPORT.md` §18, `.env.example`. |
+
+**Why variants/images are only written for newly created products.** An administrator may rename, re-stock or delete an option row or an image of a catalogue product. Re-running the seed after a later deploy must not resurrect or alter it. By restricting variant/image writes to products the run itself created, a re-run on an existing catalogue writes **nothing** for existing products, whatever was done to them.
+
+**The ten required scenarios, as tested (`tests/catalog-seed.test.js`):**
+
+| # | Scenario | Assertions (highlights) |
+|---|---|---|
+| 1 | Catalogue visible without login | `GET /api/organizations` 200 with 4 rows, `GET /api/products` 200 with 12, `GET /api/products/:slug` 200 with 7 variants for the hoodie, bundled SVG served 200; `POST /api/cart/items` anonymous → 401 |
+| 2 | Production init creates no demo accounts | after `seed:catalog`: users = 0, orders = 0, order_items = 0, cart_items = 0, sessions = 0, notifications = 0, activity_logs = 0, incidents = 0, devices = 0, vlans = 0, pickup_locations = 0; no `@cics.edu.ph` demo emails |
+| 3 | Initial Super admin via existing secure setup | status `allowed=true, tokenRequired=true`; no token → 403; wrong token → 403; correct → 201 + session token; second attempt → 409; status now `allowed=false`; stored hash is bcrypt (`$2…`), never plaintext; exactly 1 user afterwards |
+| 4 | Super admin creates Admins | `POST /api/admin/users` as super_admin → global admin 201; organisation-scoped admin 201 (`organizationCode: JPCS`, linked to JPCS's id); role census 1 super_admin + 2 admin + 0 student; anonymous → 401 |
+| 5 | Student self-registration | `POST /api/auth/register` 201; role `student`; sign-in 200 with `expectedRole: student` |
+| 6 | Students browse and order | `/api/home` 200 with 5 featured products; super admin creates a real pickup location (none is seeded); `POST /api/cart/items` 200; `POST /api/orders` 201 (pickup) |
+| 7 | Stock validated and updated | hoodie M/Charcoal 7 → 5 after ordering 2; asking for 999 of a 120-stock item → 409 "only N left"; exactly 1 order / 1 order item |
+| 8 | Repeated init does not overwrite existing data | after admin edits (name/price/archived, stock → 0, deleted variant, deleted image, renamed + inactivated org, product slug renamed): re-run leaves every edit intact, users/orders/carts/sessions unchanged |
+| 9 | Repeated init creates no duplicates | second run on an untouched catalogue: `Organisations created : 0`, `Products created : 0`, `Variants created : 0`; all counts identical |
+| 10 | Normal deploys do not recreate or reset data | `initDatabase()` on an empty database creates nothing; a full server boot after everything changes no counts; no demo emails at any point |
+
+Plus the guards: production without confirmation → exit 1 (nothing written), `--force`/`--fresh` refused, `--dry-run` leaves the database empty, every bundled image path exists in `client/assets/products/`, initial inventory present (32 option rows).
+
+**Results (this session, after the change).**
+
+| Suite | SQLite | PostgreSQL 19 (disposable local instance, `127.0.0.1:5433`) |
+|---|---|---|
+| **catalog-seed (new)** | **73 / 0** | **73 / 0** |
+| api | 129 | — (unchanged code; previously 129/129 on PG) |
+| regression | 188 | — |
+| organizations | 55 | — |
+| management | 17 | — |
+| migration | 22 | — |
+| storage | 3 | — |
+| security | 22 | — |
+| migrate-check (SQLite + PG parts together) | 43 | 43 |
+| startup-guard (SQLite + PG parts together) | 24 | 24 |
+| setup | — | 52 |
+| postgres | — | 19 |
+| rls | — | 28 |
+| `db:migrate -- --check` on the seeded PG db | — | `0 missing, 0 pending, RLS: enabled` |
+
+No existing suite changed count: every number equals the baseline at `496da0b`.
+
+**Expected effect on the real production database (derived from inspection of the documented production state; not executed):** the three placeholder organisations (`GPT`, `TEWUP NI GONZA`, `123`) and product `"1"` are left exactly as they are; the 4 organisations and 12 products are added alongside (7 organisations, 13 products, 33 variants, 13 image rows afterwards). No bundled slug equals `1`. The placeholders remain for the manual corrections in §5.2. Zero pickup locations are created — they are entered in the admin UI.
+
+**Environment variables required (exact list, see `.env.example`):**
+
+| Variable | Required | Notes |
+|---|---|---|
+| `DATABASE_URL` | yes | `postgresql://…` (Supabase pooler or direct). Without it `NODE_ENV=production` **throws at boot** — no SQLite fallback |
+| `NODE_ENV` | yes | `production` |
+| `SETUP_TOKEN` | first run | one-shot; remove or rotate after the Super admin exists (the server refuses setup once a super_admin exists regardless) |
+| `SETUP_EMAIL` | optional | default `superadmin@cics.edu.ph`; the founding account's fixed address |
+| `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `SUPABASE_STORAGE_BUCKET` | for uploads | server-only; the bundled catalogue images need none of these |
+| `PG_POOL_MAX` | optional | pool size |
+| `DB_AUTO_MIGRATE` | optional | default `true`; set `false` **after** the first migration to make later schema changes explicit operator steps |
+| `CORS_ORIGINS` | optional | only if the API is called from a different origin |
+| `SEED_PASSWORD`, `DB_PATH` | never in production | demo seed only / SQLite only |
+
+No new variable was introduced. Nothing in `vercel.json` changed (no hooks added): the deployment still cannot seed.
+
+**Deployment checklist for this step (remaining, all needing your approval):** backup → `db:migrate -- --check` → `db:migrate` → `seed:catalog -- --dry-run` (read the plan) → `NODE_ENV=production … seed:catalog -- --confirm-production` → deploy → `/setup` → create Admins → create pickup locations → correct placeholders → smoke pass. Full text: `PRODUCTION-MIGRATION-PLAN.md` §4 and §4.1.
+
+**Verified vs. untested.** Verified locally on both dialects (all of the above). **Not performed:** anything against the real Supabase database; a Vercel deploy; the Playwright browser suites this round (no `server/` or `client/` code changed — only `database/`, `tests/`, docs); `seed:catalog` against a Supabase pooler connection string.
+
 ### 5.3 Production migration plan (requires explicit approval before running) — full text in `PRODUCTION-MIGRATION-PLAN.md`
 
 **How the schema is actually applied.** The application applies its schema on every cold start: `initDatabase()` → `ensureSchema('postgres')` executes `schema.postgres.sql` and the 12 `ADD COLUMN IF NOT EXISTS` statements under `pg_advisory_lock(918273645)`. Every path that calls it can therefore change the database: `api/index.js` (Vercel handler, first request of each new instance), `server/index.js` (local start), `database/migrate.js` (apply), `database/check.js`, `database/seed.js`, `database/create-admin.js`. A Vercel deployment modifies the Supabase schema **at the first request served by an instance of the new build** — not at build time — and only when the deployed schema differs from the database; the old build's instances never issue the new DDL. `db:migrate -- --check` is the single exception: since the follow-up commit it is read-only.
@@ -231,7 +316,7 @@ No env var changes are needed. No record is modified. Rollback: the columns/tabl
 5. **Root `app.js`** kept (documented alternate Vercel entry); `api/index.js` + `vercel.json` are the active entry.
 5a. **Row Level Security is declared in the schema only for `incident_events`** (the table this release adds). The other 20 tables have RLS enabled through the Supabase dashboard, which a fresh project created from `schema.postgres.sql` would not reproduce. Recommended follow-up (not in this branch): declare `ENABLE ROW LEVEL SECURITY` for every table in the schema file and verify each in the dashboard.
 5b. **Schema is applied automatically on cold start by design (default).** Since `45457ab` an opt-in `DB_AUTO_MIGRATE=false` makes `initDatabase()` verify (read-only) instead of apply and refuse to serve with `SCHEMA_BEHIND` until an operator has run `npm run db:migrate` — the way to make production migrations explicit operator steps. The current production env does not set it, so the first request of a new deployment applies §1 (all statements additive and idempotent); the plan recommends setting it **after** the migration has been applied.
-6. Deployment requirements unchanged from `DEPLOYMENT.md`: env `DATABASE_URL, NODE_ENV, SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, SUPABASE_STORAGE_BUCKET, PG_POOL_MAX`; run §5.3 after approval; then perform the §5.2 corrections and a live smoke pass (login per portal, catalog, add to cart, checkout with a real pickup location, admin pages).
+6. Deployment requirements from `DEPLOYMENT.md`, plus the first-run token: env `DATABASE_URL, NODE_ENV, SETUP_TOKEN (first run), SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, SUPABASE_STORAGE_BUCKET, PG_POOL_MAX` (optional `SETUP_EMAIL, DB_AUTO_MIGRATE, CORS_ORIGINS`); run §5.3 after approval, then `seed:catalog` (§4.7 / plan §4.1) and `/setup`; then perform the §5.2 corrections and a live smoke pass (login per portal, catalog, add to cart, checkout with a real pickup location, admin pages).
 
 ---
 

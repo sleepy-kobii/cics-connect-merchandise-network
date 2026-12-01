@@ -277,11 +277,22 @@ npm run db:check
 
 Set `DB_AUTO_MIGRATE=false` to stop cold starts from applying anything: start-up then verifies the schema read-only and answers 503 `SCHEMA_BEHIND` until an operator runs `npm run db:migrate` (the explicit-migration mode described in `PRODUCTION-MIGRATION-PLAN.md`).
 
+**Catalogue vs. demo data.** Two seeders exist and they are different programmes:
+
+| Command | Programme | Writes | Use |
+|---|---|---|---|
+| `npm run seed:catalog` | `database/seed-catalog.js` | organisations + products + variants + bundled image refs — **nothing else** | a brand-new production database, once, after the first migration |
+| `npm run seed` / `npm run reset` | `database/seed.js` | empties every table, then the full demo dataset (17 fake accounts, orders, network inventory) | local development only — refuses to run under `NODE_ENV=production` |
+
+`seed:catalog` is additive and idempotent: it inserts an organisation only when its `code` is missing and a product only when its `slug` is missing, never updates an existing row (prices, descriptions, images, status and stock are left alone), writes variants/images only for products it created in that run, and creates no accounts, orders, carts, sessions, notifications, activity logs, incidents, devices or pickup locations. Under `NODE_ENV=production` it refuses to run unless `--confirm-production` is given; `--dry-run` plans and rolls back; the demo seed's `--force`/`--fresh` are rejected. It never runs on boot, so redeploys cannot reset stock or resurrect archived products. See `PRODUCTION-MIGRATION-PLAN.md` §4.1 for the operator procedure and `tests/catalog-seed.test.js` for the guarantees.
+
 `db:migrate` applies the idempotent PostgreSQL schema — the same DDL every server cold start applies by default (`initDatabase()` → `ensureSchema`). `db:migrate -- --check` is **read-only**: it opens a read-only connection (SQLite `readonly` handle / PostgreSQL `default_transaction_read_only`), never initialises the application database, and prints the missing tables, pending columns, exact DDL, rollback statements and the Row Level Security state of `incident_events`. `db:check` is **not** read-only — it starts the database layer (thereby applying any pending additive migration, like a cold start) and then reports connectivity, tables, foreign keys and the Superadmin count. `db:migrate:sqlite-to-pg` is a guarded one-way data migration and should only target a disposable or explicitly approved PostgreSQL database.
 
 ## 19. Superadmin setup
 
 The production database is intended to begin without accounts. Set `SETUP_TOKEN`, start the application, and open `/setup`.
+
+**Production initialisation order:** `db:migrate` (schema) → `seed:catalog` (merchandise, §18) → deploy → `/setup` (first Super admin) → the Super admin creates the real Admins and organisation-scoped Admins (**Users** page) and the real pickup locations; students register themselves on the sign-in page. No demo account is needed or created at any point.
 
 The setup flow:
 
@@ -355,10 +366,10 @@ Deployment outline:
 
 1. Create a Supabase PostgreSQL database and Storage bucket.
 2. Preview the schema plan with `npm run db:migrate -- --check` (read-only), take a Supabase backup, then run `npm run db:migrate` against the approved PostgreSQL target — or let the deployment's first request apply it (see `PRODUCTION-MIGRATION-PLAN.md`).
-3. Optionally run `npm run seed:catalog` only when catalog seeding is explicitly intended.
+3. Initialise the catalogue on the empty database: `npm run seed:catalog -- --dry-run` to preview, then `NODE_ENV=production npm run seed:catalog -- --confirm-production` (additive; never overwrites; no accounts or orders — see §18 and `PRODUCTION-MIGRATION-PLAN.md` §4.1). Re-running on later deployments is harmless but unnecessary.
 4. Configure Vercel environment variables without committing them.
 5. Deploy through the normal Vercel project workflow.
-6. Verify `/api/health`, static assets, login, role permissions, catalog, and Storage uploads.
+6. Create the first Super admin at `/setup` with `SETUP_TOKEN` (one-shot), then verify `/api/health`, the public catalog without logging in, static assets, login, role permissions, and Storage uploads.
 7. Confirm Row Level Security is enabled on every public table in the Supabase dashboard (`incident_events` has RLS and the anon/authenticated privilege revokes declared in `schema.postgres.sql`).
 
 No production deployment is performed by this repository’s scripts.

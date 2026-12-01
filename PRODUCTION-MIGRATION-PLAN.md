@@ -5,6 +5,10 @@ Prepared 1 December 2026 for branch `feature/final-production-fixes` (follow-up 
 independent review). Supersedes §5.3 of the earlier `FINAL-IMPLEMENTATION-REPORT.md`, which described
 `npm run db:migrate -- --check` as read-only before that was actually true.
 
+§4.1 (added with the catalogue-only deployment work) describes the one content step a brand-new
+production database needs after its first migration: `npm run seed:catalog`. It is additive and never
+touches accounts or transactions.
+
 ---
 
 ## 0. Every path that can change the production schema (review)
@@ -196,6 +200,8 @@ release. (`tests/startup-guard.test.js` proves the refused start-up leaves the d
 | 4a **or** 4b | **4a — let the deployment migrate:** merge → Vercel deploys `main` → first request applies §1 | you | yes (automatically) |
 |   | **4b — pre-apply explicitly (recommended, low-traffic window):** `DATABASE_URL=… npm run db:migrate` from an operator machine, *then* merge/deploy | operator | yes (logged, deliberate) |
 | 5 | Verify: `--check` → `0 table(s) missing, 0 column(s) pending, RLS: enabled`; `has_table_privilege('anon', …)` → false; `curl https://<app>/api/health` → `status: ok, driver: postgres` | operator | no |
+| 5a | **Catalogue initialisation (§4.1):** `--dry-run` first, then `NODE_ENV=production DATABASE_URL=… npm run seed:catalog -- --confirm-production` from an operator machine. Adds the 4 organisations and 12 products that are missing; keeps every existing record (placeholders included) untouched | operator (explicit approval) | yes — catalogue rows only |
+| 5b | First Super admin: open `https://<app>/setup`, enter `SETUP_TOKEN`, the fixed setup address and a strong password (one-shot; disabled automatically afterwards). Then sign in and continue with step 6 | you | app data (1 user) |
 | 6 | Create the real pickup locations (Super admin → Pickup locations) — production has **0**, so checkout cannot succeed until this is done (B1) | super admin | app data |
 | 7 | Correct placeholder records by hand: organisations `GPT`, `TEWUP NI GONZA`, `123`; product `"1"` → edit or archive; every live product needs ≥ 1 option row with stock | super admin | app data |
 | 8 | Reset passwords of any shared accounts (forces a change at next login) | super admin | app data |
@@ -205,6 +211,57 @@ release. (`tests/startup-guard.test.js` proves the refused start-up leaves the d
 Why 4b is preferred: it separates "database changed" from "application changed", both are
 individually reversible, and no request latency is spent on DDL. Both are safe because the old build
 tolerates the additions and the new build applies them before serving.
+
+### 4.1 Catalogue initialisation — `npm run seed:catalog` (step 5a)
+
+A deployed instance does not create data on its own: there is no build, `postinstall` or boot hook
+that seeds anything, and `initDatabase()` only migrates or verifies the schema. The merchandise a
+brand-new production database starts with is therefore installed by one explicit operator command,
+`database/seed-catalog.js` (`npm run seed:catalog`), which is **separate from** both the migration
+and the demo seed.
+
+**What it writes — and only this:**
+
+| Table | Rows | Natural key used to decide "missing" |
+|---|---|---|
+| `organizations` | the 4 student organisations (INTESS, ACCESS, JPCS, SC), `status = active` | `code` |
+| `products` | the 12 bundled products with description, category, price (centavos) and `image_url = assets/products/<slug>.svg` | `slug` |
+| `product_variants` | size × colour option rows with initial stock and `low_stock_threshold = 10` — **only for products this run created** | `sku` (UNIQUE) |
+| `product_images` | one bundled image reference per created product | — |
+
+**What it never writes:** users (any role), orders, order items, carts, sessions, notifications,
+activity logs, incidents, devices, VLANs, pickup locations. Those are the demo dataset's tables and
+the demo seed (`database/seed.js`) is the only programme that fills them; it is never run against
+production and is not reachable from `seed:catalog`.
+
+**Safety properties (all asserted by `tests/catalog-seed.test.js`, on SQLite and PostgreSQL):**
+
+* *Additive* — a row is inserted only when nothing with its natural key exists. Existing rows are
+  never updated: names, descriptions, prices, images, status and **stock are never overwritten**.
+* *Idempotent* — a second run creates nothing and changes nothing; later deployments do not need it.
+* *Bounded* — variants/images are written only for products created in the same run, so option rows
+  an administrator added, renamed, re-stocked or deleted are neither touched nor re-created.
+* *Guarded* — refuses `NODE_ENV=production` without `--confirm-production`; refuses the demo seed's
+  `--force`/`--fresh`; `--dry-run` runs the whole plan and rolls back.
+* *Schema first* — if the schema is not installed yet (`DB_AUTO_MIGRATE=false` on an empty database)
+  it stops with the existing `SchemaBehindError`; it never migrates.
+
+**Expected result on production today:** production holds 3 placeholder organisations (`GPT`,
+`TEWUP NI GONZA`, `123`) and 1 placeholder product (`"1"`). The seed adds the 4 real organisations and
+12 products **alongside** them (7 organisations, 13 products afterwards); the placeholders stay for the
+manual correction in step 7. Product `"1"` keeps slug `1`; none of the bundled slugs collide with it.
+
+```bash
+# 1. preview (writes nothing — the transaction is rolled back)
+DATABASE_URL='postgresql://…' npm run seed:catalog -- --dry-run
+
+# 2. apply (explicit production confirmation required)
+NODE_ENV=production DATABASE_URL='postgresql://…' npm run seed:catalog -- --confirm-production
+```
+
+The output lists every organisation/product created and the before/after counts of users and orders
+(both must be unchanged by this command). Rollback, if ever wanted, is a manual `DELETE` of the rows
+whose `slug`/`code` the run reported as created — only while no order references them.
 
 ---
 
@@ -237,7 +294,9 @@ tolerates the additions and the new build applies them before serving.
 ## 6. Deployment requirements (unchanged)
 
 * Vercel project `cics-connect`: `DATABASE_URL, NODE_ENV, SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY,
-  SUPABASE_STORAGE_BUCKET, PG_POOL_MAX` are present; nothing to add.
+  SUPABASE_STORAGE_BUCKET, PG_POOL_MAX` are present; nothing to add. For the first-run setup only,
+  `SETUP_TOKEN` must also be present (and `SETUP_EMAIL` if the founding address differs from the
+  default) — see the exact list in `FINAL-IMPLEMENTATION-REPORT.md` §4.7.
 * Supabase bucket `product-images` (public, 5 MB) covers the app's 4.5 MB upload cap.
 * Not changed by this release: Vercel region `iad1` ↔ Supabase `ap-southeast-2` (B7) — separate decision.
 * Optional hardening for a later release (not in this branch): declare `ENABLE ROW LEVEL SECURITY`

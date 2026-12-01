@@ -121,8 +121,40 @@ npm run db:check
 
 Expected: `Connection : ok (postgres, …)`, 21 tables, `Foreign keys: 25`, and
 `Super admins: 0` — a brand-new deployment starts with **no users, no products,
-no orders and no notifications**. That is correct; the first account is created
-in the next step.
+no orders and no notifications**. That is correct; the catalogue is installed in
+the next step and the first account in 2d/2e.
+
+### 2c-1. Install the merchandise catalogue (the only data a new database gets)
+
+```powershell
+# Preview: plans the inserts, then rolls back — writes nothing
+npm run seed:catalog -- --dry-run
+
+# Apply. Under NODE_ENV=production the explicit confirmation flag is required.
+$env:NODE_ENV = "production"
+npm run seed:catalog -- --confirm-production
+```
+
+`seed:catalog` (`database/seed-catalog.js`) installs **only** the sample
+merchandise: the 4 student organisations (INTESS, ACCESS, JPCS, SC), their 12
+products with descriptions, prices and the bundled images (`client/assets/products/*.svg`,
+served by the app itself — no Storage upload needed), and every product's
+size/colour option rows with initial stock. It creates **no accounts, orders,
+carts, sessions, notifications, activity logs, incidents, devices or pickup
+locations** — those belong to the demo dataset (`npm run seed`, local only).
+
+It is additive and idempotent: an organisation is inserted only when its `code`
+does not exist, a product only when its `slug` does not exist, and **existing
+rows are never modified** — so your later price edits, stock counts, archived
+products and renamed organisations survive every re-run, and a re-run creates no
+duplicates. Variants and images are written only for products the run itself
+created, so option rows you add, rename, re-stock or delete are never touched or
+re-created. Nothing runs on boot, so a redeploy can never reset data.
+
+Expected output: `Organisations created : 4`, `Products created : 12`,
+`Variants created : 32`, `Images created : 12`, and the `Before`/`After` lines
+showing `0 users, 0 orders` on both sides. Visitors can browse the catalogue
+immediately; ordering needs an account (2e) and a pickup location (5d).
 
 ### 2d. Set the one-time setup token
 
@@ -404,7 +436,8 @@ database:
 | `api/index.js` (Vercel handler) | first request handled by each new lambda instance | **Yes** — this is how a deployment migrates |
 | `server/index.js` (local) | process start | Yes (SQLite) |
 | `database/migrate.js` (apply) | operator runs `npm run db:migrate` | Yes (same statements, same lock) |
-| `database/check.js`, `database/seed.js`, `database/create-admin.js` | operator runs them | Yes (they start the database layer) |
+| `database/check.js`, `database/seed.js`, `database/create-admin.js`, `database/seed-catalog.js` | operator runs them | Yes (they start the database layer) |
+| `database/seed-catalog.js` — what it **writes** | operator runs `npm run seed:catalog` (never on boot, never by Vercel) | catalogue rows only: organisations/products/variants/images that are missing; no accounts, no transactions, never an UPDATE or DELETE |
 | `database/migrate.js --check` | operator runs `npm run db:migrate -- --check` | **No — read-only connection** |
 | any of the above with `DB_AUTO_MIGRATE=false` | — | **No — start-up verifies read-only and refuses to serve (`SCHEMA_BEHIND`) until `npm run db:migrate` has run** |
 
@@ -561,7 +594,8 @@ persist — a filesystem-backed deployment would silently lose them.
 
 **Skip this section entirely unless you used the SQLite migration path in
 section 3.** A deployment built from step 2 has no demo accounts at all — the
-schema is created empty and the only account is the one you made in step 2e.
+schema is created empty, `seed:catalog` adds merchandise only (never accounts or
+orders), and the only account is the one you made in step 2e.
 
 This section exists for one situation: you migrated an old development SQLite
 database, which brings its seeded accounts with it. The development seed creates

@@ -29,6 +29,22 @@
 > procedure/script whose network part is **NOT PERFORMED**. Local results: SQLite 475/475,
 > PostgreSQL 538/538, 25 Playwright suites 487 PASS / 0 FAIL / 6 BLOCKED / 1 skipped. See
 > `FINAL-IMPLEMENTATION-REPORT.md` §4.6 and `CICS-Connect-AUDIT-REPORT.md` §17.
+>
+> **Fourth addendum — catalogue-only production initialisation (same branch, still not deployed).**
+> The deployment story for a brand-new production database was made explicit and tested end to end:
+> a dedicated, additive `npm run seed:catalog` (`database/seed-catalog.js`) installs the 4 student
+> organisations and 12 products (variants with initial stock, bundled images) and **nothing else**;
+> the first Super admin comes from the existing one-shot `/setup` token flow; real Admins are created
+> by the Super admin; students register themselves; the demo dataset (`npm run seed`) is a separate
+> programme that refuses production. The new suite `tests/catalog-seed.test.js` passed **73/73 on
+> SQLite and 73/73 on PostgreSQL 19** (disposable local instance) — including "second run creates
+> no duplicates", "administrator edits, zero stock, deleted variants/images and renamed organisations
+> survive a re-run", "boot never seeds", "no demo accounts at any point". All existing suites were
+> re-run with unchanged counts (api 129, regression 188, organizations 55, management 17, migration 22,
+> storage 3, security 22, migrate-check 43, startup-guard 24, setup 52, postgres 19, rls 28).
+> **Not performed:** any run against the real Supabase database (by instruction), a Vercel deploy,
+> and the Playwright browser suites this round. Details: `FINAL-IMPLEMENTATION-REPORT.md` §4.7,
+> procedure: `PRODUCTION-MIGRATION-PLAN.md` §4.1.
 
 Follow-up to `DELIVERY-REPORT.md`. This round did two things: verified the
 remaining gaps, and fixed the three defects that verification exposed.

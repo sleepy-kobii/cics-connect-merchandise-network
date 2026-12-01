@@ -11,6 +11,7 @@ Four layers. Everything runs against a **live server**; the browser suites read
 | `management.test.js` | 17 management checks for organization codes/status, administrator assignment, scoped access, and image errors | ~1 s | 17 passed |
 | `storage.test.js` | 3 Supabase Storage upload/delete contract checks against a local object-API stub | ~1 s | 3 passed |
 | `setup.test.js` | 52 checks for first-run setup against a scratch PostgreSQL database it creates and drops | ~3 s | 52 passed |
+| `catalog-seed.test.js` | 73 checks per dialect for catalogue-only production initialisation: `seed:catalog` adds organisations/products/variants/images and **no** accounts, orders, carts, sessions, notifications, logs, incidents, devices or locations; public browse without login; `/setup` token flow (403/403/201/409, bcrypt hash); superadmin creates global + org-scoped admins; student registers, orders, stock 7→5 and over-stock 409; re-run after admin edits overwrites nothing; re-run creates no duplicates; `initDatabase()`/server boot never seed; production/`--force`/`--fresh`/`--dry-run` guards | ~10 s | 73 passed (SQLite); 73 passed (PostgreSQL with `--pg`) |
 | `migration.test.js` | 22 dialect, constraint, and transaction checks against the configured server | ~2 s | 22 passed |
 | `postgres.test.js` | 19 race checks (concurrent checkouts, stock) against a scratch PostgreSQL database | ~2 s | 19 passed (needs PostgreSQL) |
 | `migrate-check.test.js` | `db:migrate -- --check` is read-only and reports a correct plan: fixtures that are `main`'s schema verbatim, fingerprints before/after, driver-level write rejection, apply still works | ~6 s | 43 passed (24 SQLite; 19 PostgreSQL when a local server is reachable) |
@@ -38,6 +39,7 @@ npm run test:security       # CORS / CSP / headers / limits / rate limit (own se
 npm run test:storage:staging  # real Storage path vs a STAGING project (needs STAGING_* env; never production)
 npm run test:storage     # Storage contract without a real Supabase project
 npm run test:setup       # needs PostgreSQL
+npm run test:catalog-seed            # production initialisation story (SQLite; add --pg for PostgreSQL: npm run test:catalog-seed -- --pg)
 npm run test:migration   # needs a running server
 npm run test:browser     # needs playwright + chromium
 ```

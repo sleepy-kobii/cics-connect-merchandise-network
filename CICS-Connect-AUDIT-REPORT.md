@@ -530,3 +530,57 @@ without a super admin) **/ 1 informational** (`ref-compare`), `ui.test` clean on
 Storage path, real email/SNMP (not features of this system), and behaviour under concurrent
 production load beyond the local race suite.
 
+---
+
+## 18. Catalogue-only production initialisation (commit after `496da0b`)
+
+### 18.1 What the request established
+
+Production must open with the merchandise catalogue and organisations already present, **without**
+demo accounts or demo transactions; the first Super admin comes from the existing `/setup` token
+flow; real Admins are created by that Super admin; students register themselves. The sample
+merchandise is the intended initial catalogue and stays. No production command may run without
+explicit authorisation.
+
+### 18.2 Findings of the inspection
+
+| # | Finding | Risk | Resolution |
+|---|---|---|---|
+| 1 | `seed:catalog` was `database/seed.js --catalog-only`: the catalogue path shared a file with the `TRUNCATE … CASCADE` demo reset and shared its `--force` override | A flag mistake points the destructive demo seed at production | Catalogue seeding moved to its own programme, `database/seed-catalog.js`; `seed.js --catalog-only` forwards to it; the demo seed's flags are **rejected** by the catalogue programme; production requires `--confirm-production` |
+| 2 | Catalogue path was all-or-nothing (`if products > 0 → nothing to do`) | On production (1 placeholder product) it would have installed **no catalogue** | Additive per-record logic: insert only the organisations/products whose `code`/`slug` is missing |
+| 3 | Unconditional inserts (`INSERT INTO organizations` without key check) | Unique violation → whole transaction fails on a database that already has a colliding row | Existence checks per natural key (`code`, `slug`, `sku`) before each insert |
+| 4 | Re-running could re-add deleted variants/images and (for existing products) nothing stopped future logic from touching them | Later deploys resurrecting administrator deletions | Variants/images written **only** for products created in the same run |
+| 5 | No boot/build hook exists (`vercel.json` has no `buildCommand`, `package.json` no install hooks; `initDatabase()` migrates only) | — (positive finding) | Confirmed and documented: a Vercel deployment creates no accounts and no transactions by construction |
+| 6 | `env.js` throws on `NODE_ENV=production` without a `postgres://` `DATABASE_URL` (also on Vercel) | — (positive finding) | Confirmed and documented: **no SQLite fallback in production** |
+| 7 | Production's placeholder records (`GPT`, `TEWUP NI GONZA`, `123`, product `"1"`) | Overwrite by a careless seed | Verified by test that placeholders are kept untouched and the catalogue is added alongside; none of the bundled slugs equals `1` |
+
+### 18.3 Implementation
+
+* `database/seed-catalog.js` — additive, idempotent, bounded, guarded (see `FINAL-IMPLEMENTATION-REPORT.md` §4.7). One source of truth for the data (`database/catalog.js`), two write strategies.
+* `database/seed.js` — `--catalog-only` forwards to the new programme; header states the demo programme is never for production. Demo path unchanged.
+* `database/catalog.js` — unused non-idempotent `insertCatalog()` removed.
+* `package.json` — `seed:catalog` → new programme; `test:catalog-seed` added.
+* `tests/catalog-seed.test.js` — 73 assertions per dialect over the ten required scenarios plus the guards; SQLite scratch file and disposable PostgreSQL database (`--pg`), schema applied by `database/migrate.js` as a separate step.
+* Docs: `README.md`, `DEPLOYMENT.md`, `PRODUCTION-MIGRATION-PLAN.md` §4.1, `PRODUCTION-VERIFICATION.md`, `FINAL-IMPLEMENTATION-REPORT.md` §4.7, `.env.example`.
+
+### 18.4 Test results (actual, local)
+
+`tests/catalog-seed.test.js`: **SQLite 73/73, PostgreSQL 19 73/73** (disposable instance on `127.0.0.1:5433`, created and dropped by the suite). Existing suites re-run with **unchanged counts**: api 129, regression 188, organizations 55, management 17, migration 22, storage 3, security 22, migrate-check 43, startup-guard 24 (both dialects in one run), setup 52, postgres 19, rls 28; `db:migrate -- --check` on the seeded PG database → `0 missing, 0 pending, RLS: enabled`.
+
+Observed while re-running: the login rate limiter (8 failed attempts / 15 min / IP) is exhausted by `api.test.js`, so suites that log in must run against a **freshly started** server after it — an ordering property of the test harness, not a product defect; no suite was modified.
+
+### 18.5 Production readiness (this step)
+
+| Item | Local | Staging | Production |
+|---|---|---|---|
+| Catalogue seed additive / idempotent / bounded | ✅ both dialects | ☐ `--dry-run` against the staging DB | ☐ `--dry-run` first, then `--confirm-production` (approval) |
+| No demo accounts / transactions from production init | ✅ asserted (users = 0, orders = 0 … after seed; 1 user only after `/setup`) | ☐ | ☐ `SELECT role, COUNT(*) FROM users GROUP BY role` after deploy — expect only real accounts |
+| First Super admin via `/setup` token, one-shot | ✅ 403 / 403 / 201 / 409 / `allowed=false` | ☐ | ☐ then remove `SETUP_TOKEN` |
+| Admin creation, org-scoped admin | ✅ 201 / linked to JPCS | ☐ | ☐ |
+| Student registration + pickup order + stock | ✅ 7 → 5, over-stock 409 | ☐ needs a real pickup location | ☐ after locations exist |
+| Boot never seeds; redeploy cannot reset stock | ✅ | ☐ | ☐ |
+| SQLite fallback impossible in production | ✅ `validateEnv()` throws | — | ☐ `GET /api/health` → `driver: postgres` |
+
+**Not performed:** any command against the real Supabase database, any Vercel deployment, the
+Playwright browser suites this round (no `server/` or `client/` code changed).
+
