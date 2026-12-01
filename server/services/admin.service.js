@@ -2,7 +2,7 @@ import bcrypt from 'bcryptjs';
 import { db } from '../db/index.js';
 import { ApiError } from '../utils/ApiError.js';
 import { likeTerm } from '../utils/validate.js';
-import { money, statusLabelOf } from './helpers.js';
+import { money, statusLabelOf, productStatusLabelOf, OPTION_TYPES, OPTION_TYPE_LABELS, variantOption, variantLabel, legacyColumnsFor } from './helpers.js';
 
 const ORG_CODE_PATTERN = /^[A-Z0-9](?:[A-Z0-9_-]{1,19})$/;
 
@@ -171,9 +171,10 @@ export async function getProduct(id, { organizationId = null } = {}) {
   const variants = await db().all('SELECT * FROM product_variants WHERE product_id = ? ORDER BY id', [id]);
   return {
     id: row.id, name: row.name, slug: row.slug, description: row.description, category: row.category,
-    price: money(row.base_price), organization: row.org_code, status: row.status, imageUrl: row.image_url,
+    price: money(row.base_price), organization: row.org_code, status: row.status, statusLabel: productStatusLabelOf(row.status), imageUrl: row.image_url,
     variants: variants.map((v) => ({
       id: v.id, size: v.size, color: v.color, sku: v.sku, stock: v.stock_qty, lowStockThreshold: v.low_stock_threshold,
+      optionType: variantOption(v).type, optionValue: variantOption(v).value, label: variantLabel(v),
     })),
   };
 }
@@ -200,14 +201,59 @@ export async function createProduct(payload, { organizationId = null } = {}) {
     `, [org.id, payload.name, slug, payload.description ?? '', payload.category ?? 'Apparel', payload.basePrice, payload.imageUrl ?? '']);
 
     const newId = Number(info.id ?? info.lastInsertRowid);
-    const INSERT_VARIANT = 'INSERT INTO product_variants (product_id, size, color, sku, stock_qty, low_stock_threshold) VALUES (?,?,?,?,?,?)';
-    for (const v of payload.variants ?? []) {
-      await t.run(INSERT_VARIANT, [newId, v.size || 'One Size', v.color || 'Default',
-        `${slug}-${v.size}-${v.color}`.toUpperCase().replace(/\s+/g, '-'), v.stock ?? 0, 10]);
+    const INSERT_VARIANT = 'INSERT INTO product_variants (product_id, size, color, option_type, option_value, sku, stock_qty, low_stock_threshold) VALUES (?,?,?,?,?,?,?,?)';
+    const seen = new Set();
+    for (const raw of payload.variants ?? []) {
+      const v = normalizeVariantInput(raw);
+      const key = `${v.type}:${v.value.toLowerCase()}`;
+      if (seen.has(key)) {
+        throw ApiError.unprocessable(`"${v.value}" is listed twice.`, { variants: `Remove the duplicate ${OPTION_TYPE_LABELS[v.type]} "${v.value}".` });
+      }
+      seen.add(key);
+      const legacy = legacyColumnsFor(v.type, v.value, raw);
+      await t.run(INSERT_VARIANT, [newId, legacy.size, legacy.color, v.type, v.value,
+        await uniqueSku(t, `${slug}-${v.type}-${v.value}`), v.stock, 10]);
     }
     return newId;
   });
   return getProduct(productId, { organizationId });
+}
+
+/**
+ * Validates one variant from the create/update payloads. Accepts the current
+ * shape ({ optionType, optionValue, stock }) and the legacy one ({ size, color, stock })
+ * so older clients and scripts keep working.
+ */
+function normalizeVariantInput(raw) {
+  if (!raw || typeof raw !== 'object') throw ApiError.unprocessable('Invalid variant.', { variants: 'Each variant must have an option type, value and stock.' });
+  let type = raw.optionType ?? null;
+  let value = raw.optionValue ?? null;
+  if (!type && (raw.size || raw.color)) {
+    if (raw.size && raw.size !== 'One Size') { type = 'size'; value = raw.size; }
+    else if (raw.color && raw.color !== 'Default') { type = 'color'; value = raw.color; }
+    else { type = 'size'; value = 'One Size'; }
+  }
+  if (!type) throw ApiError.unprocessable('Select an option type for every variant.', { variants: 'Option Type is required.' });
+  if (!OPTION_TYPES.includes(type)) {
+    throw ApiError.unprocessable(`Unknown option type "${type}".`, { variants: `Option Type must be one of: ${OPTION_TYPES.join(', ')}.` });
+  }
+  value = String(value ?? '').trim();
+  if (!value) throw ApiError.unprocessable('Enter an option value for every variant.', { variants: `${OPTION_TYPE_LABELS[type]} needs a value.` });
+  if (value.length > 40) throw ApiError.unprocessable('Option values must be 40 characters or fewer.', { variants: `"${value}" is too long.` });
+  const stock = Number(raw.stock ?? raw.initialStock ?? 0);
+  if (!Number.isInteger(stock) || stock < 0) {
+    throw ApiError.unprocessable('Initial stock must be a whole number of 0 or more.', { variants: `"${value}": stock cannot be negative.` });
+  }
+  if (stock > 100000) throw ApiError.unprocessable('Initial stock is too large.', { variants: `"${value}": at most 100,000.` });
+  return { type, value, stock };
+}
+
+/** SKU base from slug + option; suffixes -2, -3… on a clash so the UNIQUE never surfaces as a generic 409. */
+async function uniqueSku(t, base) {
+  const clean = String(base).toUpperCase().replace(/\s+/g, '-').replace(/[^A-Z0-9-]/g, '');
+  let sku = clean;
+  for (let n = 2; await t.get('SELECT 1 AS present FROM product_variants WHERE sku = ?', [sku]); n += 1) sku = `${clean}-${n}`;
+  return sku;
 }
 
 export async function updateProduct(id, payload, { organizationId = null } = {}) {
@@ -256,14 +302,54 @@ export async function updateVariantStock(variantId, stock, lowStockThreshold, { 
   return await db().get('SELECT * FROM product_variants WHERE id = ?', [variantId]);
 }
 
-export async function addVariant(productId, { size, color, stock }, { organizationId = null } = {}) {
+export async function addVariant(productId, raw, { organizationId = null } = {}) {
   const params = [productId];
   const scope = scopeClause(organizationId, 'organization_id', params);
-  const product = await db().get(`SELECT slug FROM products WHERE id = ?${scope}`, params);
+  const product = await db().get(`SELECT id, slug FROM products WHERE id = ?${scope}`, params);
   if (!product) throw ApiError.notFound('Product not found.');
-  const sku = `${product.slug}-${size}-${color}`.toUpperCase().replace(/\s+/g, '-');
-  const info = await db().run('INSERT INTO product_variants (product_id, size, color, sku, stock_qty) VALUES (?,?,?,?,?)', [productId, size, color, sku, stock ?? 0]);
-  return getProduct(productId, { organizationId });
+  const v = normalizeVariantInput(raw);
+  await assertNoDuplicateVariant(product.id, v.type, v.value);
+  const legacy = legacyColumnsFor(v.type, v.value, raw);
+  await db().tx(async (t) => {
+    await t.run(
+      'INSERT INTO product_variants (product_id, size, color, option_type, option_value, sku, stock_qty) VALUES (?,?,?,?,?,?,?)',
+      [product.id, legacy.size, legacy.color, v.type, v.value, await uniqueSku(t, `${product.slug}-${v.type}-${v.value}`), v.stock],
+    );
+  });
+  return getProduct(product.id, { organizationId });
+}
+
+async function assertNoDuplicateVariant(productId, type, value) {
+  const rows = await db().all('SELECT * FROM product_variants WHERE product_id = ?', [productId]);
+  const dup = rows.find((r) => { const o = variantOption(r); return o.type === type && o.value.toLowerCase() === value.toLowerCase(); });
+  if (dup) {
+    throw ApiError.unprocessable(`This product already has ${OPTION_TYPE_LABELS[type]} "${variantOption(dup).value}".`, { optionValue: 'This option already exists for the product.' });
+  }
+}
+
+/**
+ * Removes a variant when it is safe to do so: never while an order line
+ * references it (order_items keeps the id for stock restoration), and never
+ * the last remaining variant (a product must have something to sell).
+ * Cart lines referencing it are removed with the variant (CASCADE).
+ */
+export async function deleteVariant(productId, variantId, { organizationId = null } = {}) {
+  const params = [productId];
+  const scope = scopeClause(organizationId, 'organization_id', params);
+  const product = await db().get(`SELECT id FROM products WHERE id = ?${scope}`, params);
+  if (!product) throw ApiError.notFound('Product not found.');
+  const variant = await db().get('SELECT * FROM product_variants WHERE id = ? AND product_id = ?', [variantId, product.id]);
+  if (!variant) throw ApiError.notFound('Variant not found.');
+  const used = await db().get('SELECT COUNT(*) AS n FROM order_items WHERE variant_id = ?', [variant.id]);
+  if (Number(used.n) > 0) {
+    throw ApiError.conflict(`"${variantLabel(variant)}" cannot be removed because ${used.n} order line(s) reference it. Set its stock to 0 instead.`);
+  }
+  const remaining = await db().get('SELECT COUNT(*) AS n FROM product_variants WHERE product_id = ?', [product.id]);
+  if (Number(remaining.n) <= 1) {
+    throw ApiError.conflict('A product needs at least one variant. Add another option before removing this one.');
+  }
+  await db().run('DELETE FROM product_variants WHERE id = ?', [variant.id]);
+  return getProduct(product.id, { organizationId });
 }
 
 // ---------------------------------------------------------------------------

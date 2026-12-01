@@ -14,7 +14,6 @@ const STATUS_BADGE = {
 
 // Pickup workflow as the student reads it: Pending → Ready for pickup → Collected.
 // `processing` is the stored value for "Pending".
-const PICKUP_STEPS = ['processing', 'ready_for_pickup', 'completed'];
 
 export function orderListPage({ outlet }) {
   outlet.innerHTML = studentLayout(`
@@ -111,7 +110,8 @@ export async function orderTrackingPage({ outlet, params }) {
   const justPlaced = query.get('placed') === '1';
   // A cart spanning several organizations is checked out as one order per
   // organization; the confirmation lists every order code that was created.
-  const siblingCodes = (params.get('codes') ?? '').split(',').map((c) => c.trim()).filter(Boolean);
+  // (`params` is the route match { code }; the sibling codes travel in the query string.)
+  const siblingCodes = (query.get('codes') ?? '').split(',').map((c) => c.trim()).filter(Boolean);
 
   let order;
   try {
@@ -133,11 +133,19 @@ export async function orderTrackingPage({ outlet, params }) {
     ready_for_pickup: 'Bring your student ID (or a photo of it) to the pickup counter.',
     completed: 'Order collected at the pickup counter.',
   };
-  const steps = PICKUP_STEPS.map((key) => ({ key, label: orderStatusLabel(key), note: historyByStatus[key]?.note || STEP_NOTES[key] }));
+  // Four stages: the "placed" event, then one per status using the display
+  // labels (Pending / Ready for Pickup / Collected). The underlying status
+  // values are unchanged.
+  const steps = [
+    { key: 'processing', label: 'Order placed', note: historyByStatus.processing?.note ?? 'Order received.' },
+    { key: 'processing2', label: orderStatusLabel('processing'), note: STEP_NOTES.processing },
+    { key: 'ready_for_pickup', label: orderStatusLabel('ready_for_pickup'), note: historyByStatus.ready_for_pickup?.note || STEP_NOTES.ready_for_pickup },
+    { key: 'completed', label: orderStatusLabel('completed'), note: historyByStatus.completed?.note || STEP_NOTES.completed },
+  ];
 
   const rank = { processing: 1, ready_for_pickup: 2, completed: 3, cancelled: 0 };
   const currentRank = rank[order.status] ?? 1;
-  const stepRank = { processing: 1, ready_for_pickup: 2, completed: 3 };
+  const stepRank = { processing: 1, processing2: 1, ready_for_pickup: 2, completed: 3 };
 
   container.innerHTML = `
     ${justPlaced ? `<div class="alert alert--info">${iconSvg('checkCircle')}

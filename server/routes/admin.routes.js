@@ -124,12 +124,23 @@ router.delete('/products/:id', asyncHandler(async (req, res) => {
 
 router.post('/products/:id/variants', asyncHandler(async (req, res) => {
   await assertProductScope(req.user, Number(req.params.id));
+  // Current shape is { optionType, optionValue, stock }; the legacy
+  // { size, color } pair is still accepted and mapped by the service.
   const body = validate(req.body, {
-    size: { type: 'string', required: true, maxLength: 20 },
-    color: { type: 'string', required: true, maxLength: 30 },
+    optionType: { type: 'enum', values: ['size', 'color', 'material', 'custom'] },
+    optionValue: { type: 'string', maxLength: 40 },
+    size: { type: 'string', maxLength: 20 },
+    color: { type: 'string', maxLength: 30 },
     stock: { type: 'int', min: 0, max: 100000, default: 0 },
   });
   ok(res, await admin.addVariant(Number(req.params.id), body, { organizationId: organizationScope(req.user) }));
+}));
+
+// Removes a variant when no order references it and it is not the last one.
+router.delete('/products/:productId/variants/:id', asyncHandler(async (req, res) => {
+  const productId = Number(req.params.productId);
+  await assertProductScope(req.user, productId);
+  ok(res, await admin.deleteVariant(productId, Number(req.params.id), { organizationId: organizationScope(req.user) }));
 }));
 
 router.patch('/variants/:id', asyncHandler(async (req, res) => {

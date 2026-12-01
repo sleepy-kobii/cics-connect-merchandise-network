@@ -42,36 +42,64 @@ export async function openQuickAdd(product, { onAdded } = {}) {
     return;
   }
 
-  // `sizes` excludes the 'One Size' sentinel server-side, so an empty list is
-  // the honest test for "this product has no sizes".
-  const sizes = detail.sizes ?? [];
-  const colors = detail.colors ?? [];
-  const hasSize = sizes.length > 0;
-  const hasColor = colors.length > 1;
+  // Picker groups come from the server (`pickers`: [{ key, label, values }]).
+  // A product with one option type (e.g. only sizes, or a custom option list)
+  // gets one group; a legacy size × colour product gets two. "One Size" never
+  // appears as a choice.
+  const allGroups = (detail.pickers ?? []).filter((g) => g.values.length > 0);
   // A single colour is still worth stating, it just needs no picker.
-  const oneColor = colors.length === 1 ? colors[0] : null;
+  const singleColor = allGroups.find((g) => g.key === 'color' && g.values.length === 1) ?? null;
+  const groups = allGroups.filter((g) => g !== singleColor);
+  const group = (key) => groups.find((g) => g.key === key) ?? null;
+  const hasSize = Boolean(group('size'));
+  const hasColor = Boolean(group('color'));
+  const oneColor = singleColor ? singleColor.values[0] : null;
 
   const stocksOf = (predicate) => variants.filter(predicate).reduce((n, v) => n + v.stock, 0);
 
-  const selection = { size: null, color: null, quantity: 1 };
+  // Value of variant `v` for option group `key`. Option-typed rows carry it in
+  // optionType/optionValue; legacy size × colour rows carry their two dimensions
+  // in size/color, which is what the color group must compare against.
+  const valueOf = (v, key) => {
+    if (v.optionType === key && v.optionValue) return v.optionValue;
+    if (key === 'size') { const s = v.size; return s && s !== 'One Size' ? s : null; }
+    if (key === 'color') { const c = v.color; return c && c !== 'Default' ? c : null; }
+    return null;
+  };
+
+  const matches = (v, sel) => groups.every((g) => {
+    const want = sel[g.key];
+    if (!want) return true;
+    return valueOf(v, g.key) === want;
+  });
+
+  /** selection is keyed by option type: { size: 'L', color: 'Navy', material: null } */
+  const selection = Object.fromEntries(groups.map((g) => [g.key, null]));
+  selection.quantity = 1;
 
   /* ---------------------------------------------------------------- helpers */
 
-  const variantsFor = (size, color) => variants.filter((v) => {
-    if (size && v.size !== size) return false;
-    if (color && v.color !== color) return false;
-    return true;
-  });
-
-  /** True when at least one variant matches and has stock. */
-  const selectable = (size, color) => variantsFor(size, color).some((v) => v.stock > 0);
+  const variantsFor = (sel) => variants.filter((v) => matches(v, sel));
 
   /**
-   * The variant the current option pair resolves to. When a size is pending
-   * (no size chosen yet) there is nothing to add, so this returns null.
+   * True when at least one variant has `value` for `key` and stock — by default
+   * in combination with the other groups' current choices, or in ANY
+   * combination when `alone` is set (used when painting, so a valid option is
+   * never greyed out merely because it does not combine with the first pick).
    */
-  const chosenVariant = () => variantsFor(selection.size, selection.color)
-    .find((v) => v.stock > 0) ?? null;
+  const selectable = (key, value, { alone = false } = {}) => {
+    const sel = alone ? {} : { ...selection };
+    if (value === null) delete sel[key]; else sel[key] = value;
+    return variantsFor(sel).some((v) => v.stock > 0);
+  };
+
+  const allChosen = () => groups.every((g) => Boolean(selection[g.key]));
+
+  /**
+   * The variant the current options resolve to. When a group is still pending
+   * there is nothing to add, so this returns null.
+   */
+  const chosenVariant = () => (allChosen() ? variantsFor(selection).find((v) => v.stock > 0) ?? null : null);
 
 /**
    * Per-line cap, mirroring `MAX_PER_ITEM` in the cart service. The server
@@ -83,9 +111,9 @@ export async function openQuickAdd(product, { onAdded } = {}) {
 
   /** Stock for the current pair, or for the whole product before a choice. */
   const availableStock = () => {
-    const match = variantsFor(selection.size, selection.color).filter((v) => v.stock > 0);
+    const match = variantsFor(selection).filter((v) => v.stock > 0);
     if (match.length) return match.reduce((n, v) => n + v.stock, 0);
-    return selection.size || selection.color ? 0 : stocksOf(() => true);
+    return Object.values(selection).some(Boolean) ? 0 : stocksOf(() => true);
   };
 
   const maxQuantity = () => Math.min(MAX_PER_ITEM, availableStock());
@@ -104,43 +132,40 @@ export async function openQuickAdd(product, { onAdded } = {}) {
         </div>
         <div class="quick-add__stock" id="qa-stock" role="status"></div>
 
-        ${hasSize ? `<fieldset class="option-group">
+        ${groups.map((g) => {
+          // Legacy hooks: the size and color groups keep their ids/classes so
+          // existing styling and tests continue to apply.
+          const isSize = g.key === 'size';
+          const isColor = g.key === 'color';
+          const listClass = isSize ? 'size-options' : isColor ? 'color-options' : 'option-options';
+          const itemClass = isSize ? 'size-option' : isColor ? 'color-option' : 'option-option';
+          const id = isSize ? 'qa-sizes' : isColor ? 'qa-colors' : `qa-${g.key}s`;
+          const noteId = isSize ? 'qa-size-note' : isColor ? 'qa-color-note' : `qa-${g.key}-note`;
+          return `<fieldset class="option-group" data-group="${esc(g.key)}">
           <legend class="option-group__head">
-            <span class="option-group__label">Size</span>
-            <span class="option-group__value" id="qa-size-note">Choose a size</span>
+            <span class="option-group__label">${esc(g.label)}</span>
+            <span class="option-group__value" id="${noteId}">Choose ${/^[aeiou]/i.test(g.label) ? 'an' : 'a'} ${esc(g.label.toLowerCase())}</span>
           </legend>
-          <div class="size-options" role="radiogroup" aria-label="Size" id="qa-sizes">
-            ${sizes.map((size) => {
-              const stock = stocksOf((v) => v.size === size);
-              return `<button type="button" class="size-option" data-size="${esc(size)}"
+          <div class="${listClass}" role="radiogroup" aria-label="${esc(g.label)}" id="${id}">
+            ${g.values.map((value) => {
+              // An option is unavailable only when no variant with that value
+              // has stock in ANY combination of the other groups.
+              const stock = stocksOf((v) => valueOf(v, g.key) === value);
+              return `<button type="button" class="${itemClass}" data-opt="${esc(g.key)}" data-val="${esc(value)}"
+                ${isSize ? `data-size="${esc(value)}"` : ''}${isColor ? `data-color="${esc(value)}"` : ''}
                 role="radio" aria-checked="false" ${stock === 0 ? 'disabled aria-disabled="true"' : ''}
-                title="${stock === 0 ? 'Out of stock' : `${stock} available`}">${esc(size)}</button>`;
+                title="${stock === 0 ? 'Out of stock' : `${stock} available`}">${esc(value)}</button>`;
             }).join('')}
           </div>
-        </fieldset>` : ''}
+        </fieldset>`;
+        }).join('')}
 
-        ${hasColor ? `<fieldset class="option-group">
-          <legend class="option-group__head">
-            <span class="option-group__label">Color</span>
-            <span class="option-group__value" id="qa-color-note">Choose a color</span>
-          </legend>
-          <div class="color-options" role="radiogroup" aria-label="Color" id="qa-colors">
-            ${colors.map((color) => {
-              // The colour is only unavailable if it has no stock in the
-              // currently selected size; otherwise it stays open.
-              const stock = stocksOf((v) => v.color === color && (!selection.size || v.size === selection.size));
-              return `<button type="button" class="color-option" data-color="${esc(color)}"
-                role="radio" aria-checked="false" ${stock === 0 ? 'disabled aria-disabled="true"' : ''}
-                title="${stock === 0 ? 'Out of stock in this size' : `${stock} available`}">${esc(color)}</button>`;
-            }).join('')}
-          </div>
-        </fieldset>` : oneColor ? `<div class="option-group">
+        ${oneColor ? `<div class="option-group">
           <div class="option-group__head">
             <span class="option-group__label">Color</span>
             <span class="option-group__value">${esc(oneColor)}</span>
           </div>
         </div>` : ''}
-
         <fieldset class="option-group">
           <legend class="option-group__head">
             <span class="option-group__label">Quantity</span>
@@ -188,26 +213,20 @@ export async function openQuickAdd(product, { onAdded } = {}) {
     // whatever was picked first, leaving the customer in a dead end with no
     // explanation. Clicking an option moves the other picker to a combination
     // that exists, so the two never land on an impossible variant.
-    root.querySelectorAll('[data-size]').forEach((btn) => {
-      const active = btn.dataset.size === selection.size;
+    root.querySelectorAll('[data-opt]').forEach((btn) => {
+      const key = btn.dataset.opt;
+      const active = btn.dataset.val === selection[key];
       btn.classList.toggle('is-active', active);
       btn.setAttribute('aria-checked', String(active));
-      btn.disabled = !selectable(btn.dataset.size, null);
-    });
-
-    root.querySelectorAll('[data-color]').forEach((btn) => {
-      const active = btn.dataset.color === selection.color;
-      btn.classList.toggle('is-active', active);
-      btn.setAttribute('aria-checked', String(active));
-      btn.disabled = !selectable(null, btn.dataset.color);
+      btn.disabled = !selectable(key, btn.dataset.val, { alone: true });
     });
 
     // Stock line
     if (!variant) {
-      const pair = [selection.size, selection.color].filter(Boolean).join(' / ');
+      const chosen = groups.filter((g) => selection[g.key]).map((g) => selection[g.key]);
       stockEl.className = 'quick-add__stock quick-add__stock--out';
-      stockEl.textContent = pair
-        ? `${pair} is out of stock. Choose another option.`
+      stockEl.textContent = allChosen()
+        ? `${chosen.join(' / ')} is out of stock. Choose another option.`
         : 'Select an option to continue.';
     } else {
       stockEl.className = `quick-add__stock ${variant.stock <= 5 ? 'quick-add__stock--low' : ''}`;
@@ -217,10 +236,10 @@ export async function openQuickAdd(product, { onAdded } = {}) {
     }
 
     // Contextual notes next to each label
-    const sizeNote = root.querySelector('#qa-size-note');
-    if (sizeNote) sizeNote.textContent = selection.size ? `Selected: ${selection.size}` : 'Choose a size';
-    const colorNote = root.querySelector('#qa-color-note');
-    if (colorNote) colorNote.textContent = selection.color ? `Selected: ${selection.color}` : 'Choose a color';
+    groups.forEach((g) => {
+      const note = root.querySelector(`[data-group="${g.key}"] .option-group__value`);
+      if (note) note.textContent = selection[g.key] ? `Selected: ${selection[g.key]}` : `Choose ${/^[aeiou]/i.test(g.label) ? 'an' : 'a'} ${g.label.toLowerCase()}`;
+    });
 
     root.querySelector('#qa-max').textContent = max <= 0
       ? 'Out of stock'
@@ -243,34 +262,20 @@ export async function openQuickAdd(product, { onAdded } = {}) {
 
   /* --------------------------------------------------------------- events */
 
-  // Choosing a size keeps the current colour when it exists in that size;
-  // otherwise it falls back to any colour that does, so the pair never lands
-  // on a combination that is not a real variant.
-  root.querySelectorAll('[data-size]').forEach((btn) => {
+  // Choosing an option keeps the other groups' choices when a variant with
+  // that combination exists; otherwise each conflicting group falls back to
+  // any value that does, so the selection never lands on a non-existent variant.
+  root.querySelectorAll('[data-opt]').forEach((btn) => {
     btn.addEventListener('click', () => {
-      const size = btn.dataset.size;
-      selection.size = size;
-      if (selection.color && !selectable(size, selection.color)) {
-        selection.color = colors.find((c) => selectable(size, c)) ?? null;
-      }
-      if (!selection.color && hasColor) {
-        selection.color = colors.find((c) => selectable(size, c)) ?? null;
-      }
-      selection.quantity = 1;
-      paint();
-    });
-  });
-
-  root.querySelectorAll('[data-color]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const color = btn.dataset.color;
-      selection.color = color;
-      if (selection.size && !selectable(selection.size, color)) {
-        selection.size = sizes.find((s) => selectable(s, color)) ?? null;
-      }
-      if (!selection.size && hasSize) {
-        selection.size = sizes.find((s) => selectable(s, color)) ?? null;
-      }
+      const key = btn.dataset.opt;
+      selection[key] = btn.dataset.val;
+      groups.forEach((g) => {
+        if (g.key === key) return;
+        if (selection[g.key] && !selectable(g.key, selection[g.key])) {
+          selection[g.key] = g.values.find((val) => selectable(g.key, val)) ?? null;
+        }
+        if (!selection[g.key]) selection[g.key] = g.values.find((val) => selectable(g.key, val)) ?? null;
+      });
       selection.quantity = 1;
       paint();
     });
@@ -298,8 +303,8 @@ export async function openQuickAdd(product, { onAdded } = {}) {
     try {
       await api.post('/cart/items', { variantId: variant.id, quantity: selection.quantity });
       modal.close();
-      const optionLabel = [variant.size !== 'One Size' ? variant.size : null, variant.color]
-        .filter(Boolean).join(' / ');
+      const optionLabel = variant.label && variant.label !== 'One Size' ? variant.label
+        : [variant.size !== 'One Size' ? variant.size : null, variant.color !== 'Default' ? variant.color : null].filter(Boolean).join(' / ');
       toast(`${selection.quantity} × ${detail.name}${optionLabel ? ` (${optionLabel})` : ''} added to cart.`, 'success');
       onAdded?.();
     } catch (err) {
@@ -325,11 +330,8 @@ export async function openQuickAdd(product, { onAdded } = {}) {
 
   // Preselect only when there is nothing to choose, so the customer is never
   // nudged past a decision that matters.
-  if (hasSize) {
-    selection.size = sizes.find((s) => selectable(s, null)) ?? null;
-  }
-  if (hasColor) {
-    selection.color = colors.find((c) => selectable(selection.size, c)) ?? null;
-  }
+  groups.forEach((g) => {
+    selection[g.key] = g.values.find((val) => selectable(g.key, val)) ?? null;
+  });
   paint();
 }

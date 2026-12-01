@@ -3,6 +3,7 @@ import { ApiError } from '../utils/ApiError.js';
 import { money } from './catalog.service.js';
 import { statusLabelOf } from './helpers.js';
 import { shapeLocation, resolveSchedule } from './pickup.service.js';
+import { variantLabel } from './helpers.js';
 
 /** Display label for a stored order status (shared map in helpers.js). */
 export function statusLabel(status) { return statusLabelOf(status); }
@@ -118,7 +119,7 @@ async function createOrderOnce(userId, { pickupLocationId, contactName, contactE
     if (!userIdRow) throw ApiError.notFound('User not found.');
 
     const cartRows = await t.all(`
-      SELECT ci.id AS cart_item_id, ci.quantity, v.id AS variant_id, v.stock_qty, v.size, v.color,
+      SELECT ci.id AS cart_item_id, ci.quantity, v.id AS variant_id, v.stock_qty, v.size, v.color, v.option_type, v.option_value,
              p.id AS product_id, p.name, p.base_price, p.organization_id, p.status
       FROM cart_items ci
       JOIN product_variants v ON v.id = ci.variant_id
@@ -178,7 +179,7 @@ async function createOrderOnce(userId, { pickupLocationId, contactName, contactE
       const orderId = Number(info.lastInsertRowid);
 
       for (const line of lines) {
-        await t.run(INSERT_ITEM, [orderId, line.variant_id, line.name, `${line.size} / ${line.color}`,
+        await t.run(INSERT_ITEM, [orderId, line.variant_id, line.name, variantLabel(line),
           line.base_price, line.quantity, line.base_price * line.quantity]);
         const res = await t.run(DECREMENT, [line.quantity, line.variant_id, line.quantity]);
         // Defensive: if another transaction won the race, roll everything back.

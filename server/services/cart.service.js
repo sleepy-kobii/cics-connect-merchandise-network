@@ -1,6 +1,7 @@
 import { db } from '../db/index.js';
 import { ApiError } from '../utils/ApiError.js';
 import { money } from './catalog.service.js';
+import { variantOption, variantLabel } from './helpers.js';
 
 /** Matches the quantity stepper limit on the product page. */
 const MAX_PER_ITEM = 10;
@@ -9,7 +10,7 @@ const MAX_PER_ITEM = 10;
 export async function getCart(userId) {
   const rows = await db().all(`
     SELECT ci.id, ci.quantity, ci.variant_id,
-           v.size, v.color, v.stock_qty,
+           v.size, v.color, v.option_type, v.option_value, v.stock_qty,
            p.id AS product_id, p.name, p.slug, p.base_price, p.image_url,
            o.code AS org_code, o.name AS org_name, o.accent_color
     FROM cart_items ci
@@ -28,7 +29,9 @@ export async function getCart(userId) {
     slug: r.slug,
     size: r.size,
     color: r.color,
-    variantLabel: `${r.size} / ${r.color}`,
+    optionType: variantOption(r).type,
+    optionValue: variantOption(r).value,
+    variantLabel: variantLabel(r),
     unitPrice: money(r.base_price),
     quantity: r.quantity,
     lineTotal: money(r.base_price * r.quantity),

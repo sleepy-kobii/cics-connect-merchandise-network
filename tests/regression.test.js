@@ -254,5 +254,104 @@ async function fillCartFor(token) {
   }
 }
 
+/* -------------------------------------------------------------------------- */
+section('3. Product variants: one option per option type (Size / Color / Material / Custom)');
+
+// A product whose options are not sizes or colours at all.
+const optProduct = await api('/api/admin/products', { method: 'POST', token: superToken, body: {
+  name: `Option Test Tee ${unique}`, organization: 'JPCS', category: 'Apparel', basePrice: '199',
+  description: 'Regression fixture', imageUrl: '',
+  variants: [
+    { optionType: 'material', optionValue: 'Cotton', stock: 5 },
+    { optionType: 'material', optionValue: 'Polyester', stock: 3 },
+    { optionType: 'custom', optionValue: 'Embroidered name', stock: 2 },
+  ],
+} });
+check('option-typed product is created (201)', optProduct.status === 201, optProduct.text.slice(0, 160));
+const optId = optProduct.json?.data?.id;
+const optVariants = optProduct.json?.data?.variants ?? [];
+check('each variant carries its option type and value', optVariants.length === 3
+  && optVariants.every((v) => ['material', 'custom'].includes(v.optionType) && v.optionValue)
+  && optVariants.some((v) => v.optionType === 'custom' && v.optionValue === 'Embroidered name'), JSON.stringify(optVariants.map((v) => [v.optionType, v.optionValue])));
+check('variant labels are "Type: Value" for option-typed rows', optVariants.every((v) => /^(Material|Custom): /.test(v.label)), JSON.stringify(optVariants.map((v) => v.label)));
+
+const dupVariant = await api(`/api/admin/products/${optId}/variants`, { method: 'POST', token: superToken, body: { optionType: 'material', optionValue: 'cotton', stock: 1 } });
+check('duplicate option (case-insensitive) is rejected with 422', dupVariant.status === 422 && dupVariant.json?.error?.fields?.optionValue, `${dupVariant.status} ${dupVariant.text.slice(0, 120)}`);
+const badType = await api(`/api/admin/products/${optId}/variants`, { method: 'POST', token: superToken, body: { optionType: 'shape', optionValue: 'Round', stock: 1 } });
+check('unknown option type is rejected with 422', badType.status === 422, `${badType.status}`);
+const noValue = await api(`/api/admin/products/${optId}/variants`, { method: 'POST', token: superToken, body: { optionType: 'material', optionValue: '  ', stock: 1 } });
+check('empty option value is rejected with 422', noValue.status === 422, `${noValue.status}`);
+const dupOnCreate = await api('/api/admin/products', { method: 'POST', token: superToken, body: {
+  name: `Dup Options ${unique}`, organization: 'JPCS', basePrice: '100', variants: [{ optionType: 'size', optionValue: 'M', stock: 1 }, { optionType: 'size', optionValue: 'm', stock: 1 }] } });
+check('duplicate options in the create payload are rejected with 422 (nothing created)', dupOnCreate.status === 422, `${dupOnCreate.status}`);
+check('rejected create left no product behind', !(await api('/api/products?q=Dup%20Options')).json.data.some((p) => p.name.includes(unique)));
+
+const optDetail = (await api(`/api/products/${optProduct.json.data.slug}`)).json.data;
+const pickerKeys = (optDetail.pickers ?? []).map((g) => g.key);
+check('public product exposes picker groups per option type', pickerKeys.includes('material') && pickerKeys.includes('custom') && !pickerKeys.includes('size'), JSON.stringify(pickerKeys));
+check('material group lists both materials in order', JSON.stringify(optDetail.pickers.find((g) => g.key === 'material')?.values) === JSON.stringify(['Cotton', 'Polyester']));
+check('option-typed product has no sizes and is not treated as one-size', optDetail.sizes.length === 0 && optDetail.isOneSize === false);
+check('public variants expose optionType/optionValue', optDetail.variants.every((v) => v.optionType && v.optionValue && v.label));
+
+// Legacy size × colour products keep their historical picker and label.
+const legacy = (await api('/api/products/cics-essential-hoodie')).json.data;
+check('legacy product still exposes size and color groups', ['size', 'color'].every((k) => (legacy.pickers ?? []).some((g) => g.key === k)), JSON.stringify((legacy.pickers ?? []).map((g) => g.key)));
+check('legacy product keeps the "L / Navy" style label', legacy.variants.some((v) => v.size === 'L' && v.color === 'Navy' && v.label === 'L / Navy'), JSON.stringify(legacy.variants.map((v) => v.label)));
+check('legacy product: one-size-only products have no pickers', (await api('/api/products')).json.data.every((p) => (p.sizes.length > 0 || p.colors.length > 0) ? (p.pickers ?? []).length > 0 : (p.pickers ?? []).length === 0));
+
+// Adding an option-typed variant to the legacy shape still works (older clients).
+const newSize = ['XS', 'XXL', '2XL', '3XL', '4XL', '5XL'].find((sz) => !legacy.variants.some((v) => v.size === sz));
+const legacyAdd = await api(`/api/admin/products/${legacy.id}/variants`, { method: 'POST', token: superToken, body: { size: newSize, color: 'Navy', stock: 4 } });
+check(`legacy {size,color} add still accepted and keeps both dimensions (200, ${newSize})`, legacyAdd.status === 200 && legacyAdd.json.data.variants.some((v) => v.size === newSize && v.color === 'Navy' && v.optionType === 'size' && v.optionValue === newSize && v.label === `${newSize} / Navy`), legacyAdd.text.slice(0, 120));
+const xsId = legacyAdd.json?.data?.variants?.find((v) => v.size === newSize)?.id;
+
+// Cart / order lines use the option label.
+const cotton = optVariants.find((v) => v.optionValue === 'Cotton');
+await api('/api/cart/items', { method: 'POST', token: studentToken, body: { variantId: cotton.id, quantity: 1 } });
+const cartLine = (await api('/api/cart', { token: studentToken })).json.data.items.find((i) => i.variantId === cotton.id);
+check('cart line label reads "Material: Cotton"', cartLine?.variantLabel === 'Material: Cotton' && cartLine?.optionType === 'material', JSON.stringify(cartLine));
+
+// Removing options: refused while referenced, refused for the last one, allowed otherwise.
+const used = await api(`/api/admin/products/${optId}/variants/${cotton.id}`, { method: 'DELETE', token: superToken });
+check('removing an unreferenced option succeeds and cascades its cart line (200)', used.status === 200, `${used.status} ${used.text.slice(0, 100)}`);
+check('cascaded cart line is gone', !(await api('/api/cart', { token: studentToken })).json.data.items.some((i) => i.variantId === cotton.id));
+const afterOneResp = await api(`/api/admin/products/${optId}`, { token: superToken });
+const afterOne = afterOneResp.json?.data;
+check('product now has two options', afterOne?.variants?.length === 2, afterOneResp.text.slice(0, 160));
+const forbiddenStudent = await api(`/api/admin/products/${optId}/variants/${afterOne.variants[0].id}`, { method: 'DELETE', token: studentToken });
+check('students cannot remove options (403)', forbiddenStudent.status === 403, String(forbiddenStudent.status));
+const scoped = await api(`/api/admin/products/${optId}/variants/${afterOne.variants[0].id}`, { method: 'DELETE', token: scopedAdminToken });
+check('INTESS-scoped admin cannot touch a JPCS product (403)', scoped.status === 403, String(scoped.status));
+await api(`/api/admin/products/${optId}/variants/${afterOne.variants[1].id}`, { method: 'DELETE', token: superToken });
+const lastOne = await api(`/api/admin/products/${optId}/variants/${afterOne.variants[0].id}`, { method: 'DELETE', token: superToken });
+check('last remaining option cannot be removed (409)', lastOne.status === 409, `${lastOne.status}`);
+const ghost = await api(`/api/admin/products/${optId}/variants/999999`, { method: 'DELETE', token: superToken });
+check('unknown option -> 404', ghost.status === 404, String(ghost.status));
+
+// Referenced by an order: order a legacy variant, then try to remove it.
+await api('/api/cart/items', { method: 'POST', token: studentToken, body: { variantId: xsId, quantity: 1 } });
+await api('/api/cart/items', { method: 'POST', token: studentToken, body: { variantId: legacy.variants.find((v) => v.size === 'L' && v.color === 'Navy').id, quantity: 1 } });
+const ord = await api('/api/orders', { method: 'POST', token: studentToken, body: { pickupLocationId: plain.json.data.id, ...contact } });
+check('order with legacy + new option placed (201)', ord.status === 201, `${ord.status} ${ord.text.slice(0, 120)}`);
+const orderedLabels = (ord.json?.data?.items ?? []).map((i) => i.variantLabel).sort();
+check('order lines keep legacy label format', orderedLabels.includes('L / Navy') && orderedLabels.includes(`${newSize} / Navy`), JSON.stringify(orderedLabels));
+const inOrder = await api(`/api/admin/products/${legacy.id}/variants/${xsId}`, { method: 'DELETE', token: superToken });
+check('option referenced by an order cannot be removed (409)', inOrder.status === 409, `${inOrder.status} ${inOrder.text.slice(0, 100)}`);
+check('option still exists after the refused removal', (await api(`/api/admin/products/${legacy.id}`, { token: superToken })).json.data.variants.some((v) => v.id === xsId));
+
+/* -------------------------------------------------------------------------- */
+section('4. Recommended merchandise data: organization-scoped public product lists');
+for (const code of ['JPCS', 'INTESS', 'ACCESS', 'SC']) {
+  const list = (await api(`/api/products?org=${code}&availability=in_stock&limit=100`)).json.data;
+  check(`GET /api/products?org=${code} returns only ${code} products, all in stock (archived products are not listed)`,
+    list.length > 0 && list.every((p) => p.organization.code === code && p.stockStatus !== 'out_of_stock'), `${list.length} products`);
+}
+const archived = await api(`/api/admin/products/${optId}`, { method: 'PATCH', token: superToken, body: { status: 'archived' } });
+check('option-typed product can be archived', archived.status === 200 && archived.json.data.status === 'archived', archived.text.slice(0, 100));
+check('archived product disappears from the org-scoped public list', !(await api('/api/products?org=JPCS&availability=in_stock&limit=100')).json.data.some((p) => p.id === optId));
+const orgs = (await api('/api/organizations')).json.data;
+check('organizations endpoint exposes code, name and accentColor for the section headers',
+  ['JPCS', 'INTESS', 'ACCESS', 'SC'].every((c) => { const o = orgs.find((x) => x.code === c); return o && o.name && o.accentColor; }), JSON.stringify(orgs.map((o) => [o.code, o.name, o.accentColor])));
+
 console.log(`\nRESULT: ${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

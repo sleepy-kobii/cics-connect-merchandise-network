@@ -2,6 +2,16 @@ import { api, auth } from '../api.js';
 import { esc, fmtMoney, iconSvg, loadingBlock, errorBlock, emptyState, mediaMarkup, toast } from '../dom.js';
 import { studentLayout, wireLayoutEvents, refreshCartBadge } from '../layouts.js';
 import { navigate } from '../router.js';
+import { renderRecommended } from '../components/recommended.js';
+
+const RECOMMENDED_CARD = `
+  <div class="card" style="margin-top:16px">
+    <div class="card__head"><div>
+      <div class="card__title">Recommended merchandise</div>
+      <div class="card__sub">Available items from each CICS organization. Add more before you place your order — each organization becomes its own order.</div>
+    </div></div>
+    <div class="card__body" id="recommended"></div>
+  </div>`;
 
 function stepsMarkup(active) {
   const steps = [
@@ -97,6 +107,7 @@ export async function cartPage({ outlet }) {
               <span class="strong">Subtotal ${fmtMoney(cart.subtotal)}</span>
             </div>
           </div>
+          ${RECOMMENDED_CARD}
         </div>
 
         <aside>
@@ -118,6 +129,28 @@ export async function cartPage({ outlet }) {
       </div>`;
 
     wireCartStage();
+    renderRecommended(body.querySelector('#recommended'), { onAdded: refreshAfterAdd });
+  }
+
+  /**
+   * After a recommended item is added: refresh the cart and totals. The cart
+   * stage is re-rendered wholesale; the details stage is updated in place so
+   * the contact form the student may have filled in is not lost.
+   */
+  async function refreshAfterAdd() {
+    try {
+      cart = await api.get('/cart');
+      refreshCartBadge(outlet);
+      if (stage === 'cart') { render(); return; }
+      const list = body.querySelector('#summary-list');
+      if (list) list.innerHTML = summaryRowsMarkup();
+    } catch { /* badge/summary are non-critical */ }
+  }
+
+  function summaryRowsMarkup() {
+    return `${cart.items.map((i) => `<div class="summary-row">
+        <span>${i.quantity} × ${esc(i.name)}</span><span>${fmtMoney(i.lineTotal)}</span></div>`).join('')}
+      <div class="summary-row summary-row--total"><span>Total</span><span>${fmtMoney(cart.total)}</span></div>`;
   }
 
   function wireCartStage() {
@@ -215,15 +248,14 @@ export async function cartPage({ outlet }) {
               <div id="schedule-slot"></div>
             </div>
           </div>
+          ${RECOMMENDED_CARD}
         </div>
 
         <aside>
           <div class="card"><div class="card__head"><div class="card__title">Order summary</div></div>
             <div class="card__body">
-              <div class="summary-list">
-                ${cart.items.map((i) => `<div class="summary-row">
-                  <span>${i.quantity} × ${esc(i.name)}</span><span>${fmtMoney(i.lineTotal)}</span></div>`).join('')}
-                <div class="summary-row summary-row--total"><span>Total</span><span>${fmtMoney(cart.total)}</span></div>
+              <div class="summary-list" id="summary-list">
+                ${summaryRowsMarkup()}
               </div>
               <button class="btn btn--primary btn--block" id="place-order" style="margin-top:16px">
                 Place order
@@ -316,6 +348,7 @@ export async function cartPage({ outlet }) {
       });
     });
     await renderSchedule();
+    renderRecommended(body.querySelector('#recommended'), { onAdded: refreshAfterAdd });
 
     body.querySelector('#back-to-cart').addEventListener('click', () => { stage = 'cart'; render(); });
 

@@ -22,8 +22,109 @@ function paginationMarkup(meta) {
   </div>`;
 }
 
+const OPTION_TYPES = [
+  { value: 'size', label: 'Size' },
+  { value: 'color', label: 'Color' },
+  { value: 'material', label: 'Material' },
+  { value: 'custom', label: 'Custom' },
+];
+
+/**
+ * Variant editor. A variant is one option of one option type.
+ *  - create: free rows (type select + value + stock), add/remove locally
+ *  - edit:   existing variants as rows (stock editable, removable when safe)
+ *            plus free rows to add new options
+ */
+function variantEditorMarkup(product) {
+  const rows = product?.variants ?? [];
+  return `
+    <div class="field">
+      <label class="field__label">${product ? 'Options &amp; stock' : 'Options'}</label>
+      <div class="variant-editor" id="variant-editor">
+        <div class="variant-editor__head">
+          <span>Option type</span><span>Option value</span><span>Stock</span><span></span>
+        </div>
+        <div id="variant-rows">
+          ${rows.map((v) => `
+            <div class="variant-row" data-existing="${v.id}">
+              <select class="select" data-vtype aria-label="Option type">
+                ${OPTION_TYPES.map((t) => `<option value="${t.value}" ${t.value === v.optionType ? 'selected' : ''}>${t.label}</option>`).join('')}
+              </select>
+              <input class="input" data-vvalue value="${esc(v.optionValue ?? v.size ?? '')}" aria-label="Option value" />
+              <input class="input" data-vstock type="number" min="0" value="${v.stock}" aria-label="Stock" />
+              <button type="button" class="icon-btn" data-remove-row title="Remove option" ${rows.length <= 1 ? 'disabled' : ''}>✕</button>
+            </div>`).join('')}
+          ${product ? '' : `
+            <div class="variant-row">
+              <select class="select" data-vtype aria-label="Option type">
+                ${OPTION_TYPES.map((t, i) => `<option value="${t.value}" ${i === 0 ? 'selected' : ''}>${t.label}</option>`).join('')}
+              </select>
+              <input class="input" data-vvalue placeholder="e.g. M, Navy, Cotton" aria-label="Option value" />
+              <input class="input" data-vstock type="number" min="0" value="0" aria-label="Stock" />
+              <button type="button" class="icon-btn" data-remove-row title="Remove option">✕</button>
+            </div>`}
+        </div>
+        <button type="button" class="btn btn--ghost btn--sm" id="add-variant-row">+ Add option</button>
+      </div>
+      <span class="field__hint">${product
+    ? 'Each row is one option. Change stock and save. Use "+ Add option" for new options; removing a saved option is immediate and only allowed when no order references it.'
+    : 'Each row is one option (for example Size: M, Size: L, Color: Navy). A product needs at least one option.'}</span>
+    </div>`;
+}
+
+/** Wires add/remove of option rows inside `root`. Rows with data-existing are saved variants. */
+function wireVariantEditor(root, { onRemoveExisting } = {}) {
+  const rows = () => [...root.querySelectorAll('#variant-rows .variant-row')];
+  const freeRow = () => {
+    const div = document.createElement('div');
+    div.className = 'variant-row';
+    div.innerHTML = `
+      <select class="select" data-vtype aria-label="Option type">
+        ${OPTION_TYPES.map((t, i) => `<option value="${t.value}" ${i === 0 ? 'selected' : ''}>${t.label}</option>`).join('')}
+      </select>
+      <input class="input" data-vvalue placeholder="e.g. M, Navy, Cotton" aria-label="Option value" />
+      <input class="input" data-vstock type="number" min="0" value="0" aria-label="Stock" />
+      <button type="button" class="icon-btn" data-remove-row title="Remove option">✕</button>`;
+    return div;
+  };
+  root.querySelector('#add-variant-row').addEventListener('click', () => {
+    root.querySelector('#variant-rows').appendChild(freeRow());
+  });
+  root.addEventListener('click', async (event) => {
+    const btn = event.target.closest('[data-remove-row]');
+    if (!btn) return;
+    const row = btn.closest('.variant-row');
+    if (!row.dataset.existing) { row.remove(); return; }
+    // Saved options go through the API (it refuses when an order references
+    // the option or it is the last one) so the list never shows a stale row.
+    if (onRemoveExisting) await onRemoveExisting(Number(row.dataset.existing), row);
+  });
+}
+
+/** Reads the editor: { updates:[{id, stock}], additions:[{optionType, optionValue, stock}] } */
+function readVariantEditor(root) {
+  const updates = [];
+  const additions = [];
+  const seen = new Set();
+  for (const row of root.querySelectorAll('#variant-rows .variant-row')) {
+    const stock = Number(row.querySelector('[data-vstock]').value);
+    if (!Number.isInteger(stock) || stock < 0) throw new Error('Stock must be a whole number of 0 or more.');
+    if (row.dataset.existing) {
+      updates.push({ id: Number(row.dataset.existing), stock });
+      continue;
+    }
+    const optionType = row.querySelector('[data-vtype]').value;
+    const optionValue = row.querySelector('[data-vvalue]').value.trim();
+    if (!optionValue) throw new Error('Enter a value for every option row (or remove the row).');
+    const key = `${optionType}:${optionValue.toLowerCase()}`;
+    if (seen.has(key)) throw new Error(`"${optionValue}" is listed twice.`);
+    seen.add(key);
+    additions.push({ optionType, optionValue, stock });
+  }
+  return { updates, additions };
+}
+
 function productForm(product, orgs) {
-  const variants = product?.variants ?? [{ size: '', color: '', stock: 0 }];
   return `
     <form id="product-form">
       <div class="field">
@@ -65,32 +166,7 @@ function productForm(product, orgs) {
 
       <div class="field" id="p-image-slot"></div>
 
-      ${product ? `
-        <div class="field">
-          <label class="field__label">Variants &amp; stock</label>
-          <div style="border:1px solid var(--border);border-radius:8px;overflow:hidden">
-            <table class="table" style="font-size:12px">
-              <thead><tr><th>Size</th><th>Color</th><th>SKU</th><th>Stock</th></tr></thead>
-              <tbody>
-                ${product.variants.map((v) => `<tr>
-                  <td>${esc(v.size)}</td><td>${esc(v.color)}</td>
-                  <td class="tiny muted">${esc(v.sku)}</td>
-                  <td><input class="input" style="height:30px;width:84px" type="number" min="0"
-                      value="${v.stock}" data-variant="${v.id}" /></td>
-                </tr>`).join('') || '<tr><td colspan="4" class="muted">No variants</td></tr>'}
-              </tbody>
-            </table>
-          </div>
-          <span class="field__hint">Update stock quantities, then save.</span>
-        </div>` : `
-        <div class="field">
-          <label class="field__label">Initial variant</label>
-          <div class="form-row">
-            <input class="input" id="v-size" placeholder="Size (e.g. M or One Size)" value="One Size" />
-            <input class="input" id="v-color" placeholder="Color (e.g. Navy)" value="Default" />
-          </div>
-          <input class="input" id="v-stock" type="number" min="0" placeholder="Initial stock" value="0" style="margin-top:8px" />
-        </div>`}
+      ${variantEditorMarkup(product)}
 
       <div id="product-alert"></div>
     </form>`;
@@ -222,6 +298,7 @@ export async function adminMerchandisePage({ outlet }) {
 
     imageField = createImageField({ product: null });
     modal.root.querySelector('#p-image-slot').appendChild(imageField.element);
+    wireVariantEditor(modal.root);
 
     modal.root.querySelector('[data-act="cancel"]').addEventListener('click', modal.close);
     modal.root.querySelector('[data-act="save"]').addEventListener('click', async (event) => {
@@ -240,11 +317,7 @@ export async function adminMerchandisePage({ outlet }) {
           basePrice: modal.root.querySelector('#p-price').value,
           description: modal.root.querySelector('#p-desc').value.trim(),
           imageUrl: imageField.getValue(),
-          variants: [{
-            size: modal.root.querySelector('#v-size').value.trim() || 'One Size',
-            color: modal.root.querySelector('#v-color').value.trim() || 'Default',
-            stock: Number(modal.root.querySelector('#v-stock').value) || 0,
-          }],
+          variants: readVariantEditor(modal.root).additions,
         });
         await imageField.commit();
         toast('Product created.', 'success');
@@ -274,6 +347,18 @@ export async function adminMerchandisePage({ outlet }) {
 
     imageField = createImageField({ product });
     modal.root.querySelector('#p-image-slot').appendChild(imageField.element);
+    wireVariantEditor(modal.root, {
+      onRemoveExisting: async (variantId, row) => {
+        if (!confirmDialog('Remove this option? Cart lines for it are removed too.')) return;
+        try {
+          await api.delete(`/admin/products/${id}/variants/${variantId}`);
+          row.remove();
+          toast('Option removed.', 'success');
+        } catch (err) {
+          toast(err.message, 'error');
+        }
+      },
+    });
 
     modal.root.querySelector('[data-act="cancel"]').addEventListener('click', modal.close);
     modal.root.querySelector('[data-act="save"]').addEventListener('click', async (event) => {
@@ -296,9 +381,13 @@ export async function adminMerchandisePage({ outlet }) {
         });
         productSaved = true;
 
-        // Persist each stock change individually so partial failures are visible.
-        for (const input of modal.root.querySelectorAll('[data-variant]')) {
-          await api.patch(`/admin/variants/${input.dataset.variant}`, { stock: Number(input.value) });
+        // Persist each option change individually so partial failures are visible.
+        const { updates, additions } = readVariantEditor(modal.root);
+        for (const u of updates) {
+          await api.patch(`/admin/variants/${u.id}`, { stock: u.stock });
+        }
+        for (const a of additions) {
+          await api.post(`/admin/products/${id}/variants`, a);
         }
 
         await imageField.commit();
@@ -431,7 +520,7 @@ export async function adminInventoryPage({ outlet }) {
             subtitle: 'Set the stock quantity for each variant.',
             body: `<form id="restock-form">${product.variants.map((v) => `
               <div class="field">
-                <label class="field__label">${esc(v.size)} / ${esc(v.color)}
+                <label class="field__label">${esc(v.label || v.optionValue || v.size)}
                   <span class="tiny muted">· ${esc(v.sku)}</span></label>
                 <input class="input" type="number" min="0" value="${v.stock}" data-variant="${v.id}" />
               </div>`).join('')}</form>`,
