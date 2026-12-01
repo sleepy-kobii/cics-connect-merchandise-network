@@ -18,6 +18,7 @@ import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { initDatabase, db, closeDatabase } from '../server/db/index.js';
+import { pendingColumnMigrations, describeColumnMigrations } from '../server/db/migrations.js';
 import { config } from '../server/config/env.js';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -31,12 +32,37 @@ async function main() {
   const sql = readFileSync(file, 'utf8');
   console.log(`\n  Schema file : ${file.replace(ROOT, '.')}`);
   console.log(`  Target      : ${config.databaseUrl ? new URL(config.databaseUrl).host : config.dbPath}`);
-  console.log(`  Mode        : ${CHECK_ONLY ? 'check only' : 'apply'}\n`);
+  console.log(`  Mode        : ${CHECK_ONLY ? 'check only (applies nothing)' : 'apply'}\n`);
 
   if (CHECK_ONLY) {
     const statements = sql.split(/;\s*(?:\n|$)/).filter((s) => s.trim() && !s.trim().startsWith('--'));
-    console.log(`  ${statements.length} statements would be checked.`);
-    console.log('  (Use the database itself as the source of truth: npm run db:check)\n');
+    console.log(`  ${statements.length} CREATE TABLE/INDEX statements would be ensured (IF NOT EXISTS).`);
+    // Read-only: list the additive column migrations this database still needs,
+    // with the exact statements that `apply` mode (or the next app start-up)
+    // would run. Nothing is written.
+    await initDatabase();
+    const pending = await pendingColumnMigrations(db());
+    const dialect = db().driver === 'postgres' ? 'postgres' : 'sqlite';
+    const plan = describeColumnMigrations();
+    console.log(`\n  Additive column migrations (${plan.length} known, ${pending.length} pending on this database):`);
+    for (const m of plan) {
+      const isPending = pending.some((p) => p.table === m.table && p.column === m.column);
+      console.log(`    [${isPending ? 'PENDING    ' : 'already set'}] ${m.table}.${m.column}`);
+    }
+    if (pending.length) {
+      console.log('\n  Exact statements that WOULD run (nothing has been applied):');
+      for (const m of plan) {
+        if (!pending.some((p) => p.table === m.table && p.column === m.column)) continue;
+        console.log(`    ${m[dialect]}`);
+      }
+      console.log('\n  Rollback (if ever needed):');
+      for (const m of plan) {
+        if (!pending.some((p) => p.table === m.table && p.column === m.column)) continue;
+        console.log(`    ${m.rollback}`);
+      }
+    }
+    console.log('\n  (Use the database itself as the source of truth for row counts: npm run db:check)\n');
+    await closeDatabase();
     return;
   }
 

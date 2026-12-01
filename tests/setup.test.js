@@ -160,6 +160,9 @@ async function main() {
       PORT: String(PORT),
       NODE_ENV: 'test',
       SETUP_TOKEN,
+      // The server's founding-address default and this suite's constant had
+      // drifted apart; pass the address explicitly so the test is self-contained.
+      SETUP_EMAIL,
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   });

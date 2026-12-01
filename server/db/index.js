@@ -52,6 +52,10 @@ async function bootstrap() {
   // top-level import graph is what makes that possible.
   const { createSqliteAdapter } = await import('./sqlite.js');
   adapter = createSqliteAdapter(config.dbPath);
+  // SQLite applied its CREATE TABLE schema when the file was opened; columns
+  // added to existing tables after the first release are brought up here.
+  const { applyColumnMigrations } = await import('./migrations.js');
+  await applyColumnMigrations(adapter);
   return adapter;
 }
 
@@ -65,6 +69,7 @@ async function ensureSchema(dialect) {
 
   if (dialect === 'postgres') {
     const { getPool } = await import('./postgres.js');
+    const { applyColumnMigrations } = await import('./migrations.js');
     // Advisory lock: two lambdas starting at once must not both run DDL.
     const client = await getPool().connect();
     try {
@@ -74,6 +79,9 @@ async function ensureSchema(dialect) {
       await client.query('SELECT pg_advisory_unlock(918273645)').catch(() => {});
       client.release();
     }
+    // Additive column migrations for tables that pre-date them. Each statement
+    // is ADD COLUMN IF NOT EXISTS, so it is idempotent even outside the lock.
+    await applyColumnMigrations(adapter);
     return;
   }
 
