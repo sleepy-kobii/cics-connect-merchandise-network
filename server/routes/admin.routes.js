@@ -346,13 +346,9 @@ router.patch('/users/:id', superOnly, asyncHandler(async (req, res) => {
 // ---------------------------------------------------------------------------
 const rawImage = express.raw({ type: ['image/jpeg', 'image/png', 'image/webp'], limit: storage.MAX_BYTES });
 
-router.get('/product-images/limits', asyncHandler(async (_req, res) => {
-  ok(res, { ...storage.describeLimits(), configured: storage.isStorageConfigured() });
-}));
-
 // Upload policy (size cap = Vercel function body limit; accepted formats) so
 // clients and checks read the numbers from one place.
-router.get('/product-images/limits', requireRole('admin'), (_req, res) => ok(res, storage.describeLimits()));
+router.get('/product-images/limits', requireRole('admin'), (_req, res) => ok(res, { ...storage.describeLimits(), configured: storage.isStorageConfigured() }));
 
 router.post('/product-images', requireRole('admin'), rawImage, asyncHandler(async (req, res) => {
   if (!Buffer.isBuffer(req.body) || req.body.length === 0) {

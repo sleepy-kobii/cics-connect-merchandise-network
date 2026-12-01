@@ -4,7 +4,6 @@ import {
   confirmDialog, debounce,
 } from '../../dom.js';
 import { adminLayout, wireLayoutEvents } from '../../layouts.js';
-import { fetchDevices } from '../../components/network-options.js';
 
 const SEVERITY_BADGE = { critical: 'badge--red', high: 'badge--amber', medium: 'badge--blue', low: 'badge--gray' };
 const STATUS_BADGE = { open: 'badge--red', acknowledged: 'badge--amber', resolved: 'badge--green' };
@@ -224,17 +223,17 @@ export async function adminIncidentsPage({ outlet }) {
    * the acting admin); resolving can record resolution notes. Both are written
    * to the incident timeline.
    */
-  async function openTransition(incident, action) {
-    const admins = await fetchDevices().then(() => api.get('/admin/users?role=admin&limit=100').catch(() => ({ data: [] })));
-    const adminList = Array.isArray(admins) ? admins : admins?.data ?? [];
+  function openTransition(incident, action) {
+    // The dialog opens at once; the technician list fills in when it arrives so
+    // a slow users request never delays (or blocks) acknowledging an incident.
+    const adminOptions = () => `<option value="">Assign to me</option>`;
     const modal = openModal({
       title: action === 'acknowledged' ? `Acknowledge ${incident.code}` : `Resolve ${incident.code}`,
       subtitle: incident.title,
       body: `<form id="incident-transition-form">
         ${action === 'acknowledged' ? `<div class="field"><label class="field__label">Technician</label>
           <select class="select" id="it-assignee">
-            <option value="">Assign to me</option>
-            ${adminList.map((u) => `<option value="${u.id}">${esc(u.fullName ?? `${u.firstName} ${u.lastName}`)} (${esc(u.email)})</option>`).join('')}
+            ${adminOptions()}
           </select>
           <span class="field__hint">Defaults to you. Choosing another administrator reassigns the incident.</span></div>`
         : `<div class="field"><label class="field__label">Resolution notes</label>
@@ -245,6 +244,18 @@ export async function adminIncidentsPage({ outlet }) {
       footer: `<button class="btn btn--ghost" data-act="cancel">Cancel</button>
                <button class="btn btn--primary" data-act="confirm">${action === 'acknowledged' ? 'Acknowledge' : 'Resolve incident'}</button>`,
     });
+    if (action === 'acknowledged') {
+      const select = modal.root.querySelector('#it-assignee');
+      api.get('/admin/users?role=admin&limit=100').then((admins) => {
+        // listUsers answers { data: { items, meta } }; older builds answered a
+        // bare array. Accept either; an empty list simply leaves "Assign to me".
+        const adminList = Array.isArray(admins) ? admins
+          : admins?.items ?? admins?.data?.items ?? admins?.data ?? [];
+        const current = select.value;
+        select.innerHTML = `<option value="">Assign to me</option>${adminList.map((u) => `<option value="${u.id}">${esc(u.fullName ?? `${u.firstName} ${u.lastName}`)} (${esc(u.email)})</option>`).join('')}`;
+        select.value = current;
+      }).catch(() => { /* keep "Assign to me" only */ });
+    }
     modal.root.querySelector('[data-act="cancel"]').addEventListener('click', modal.close);
     modal.root.querySelector('[data-act="confirm"]').addEventListener('click', async (event) => {
       const button = event.currentTarget;
