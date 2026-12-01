@@ -1,5 +1,5 @@
 import { api } from '../api.js';
-import { esc, fmtMoney, fmtDate, iconSvg, skeletonCards, skeletonKpis, errorBlock, mediaMarkup, emptyState } from '../dom.js';
+import {esc, fmtDate, iconSvg, skeletonCards, skeletonKpis, errorBlock, emptyState} from '../dom.js';
 import { studentLayout, wireLayoutEvents, refreshCartBadge } from '../layouts.js';
 import { openQuickAdd } from '../components/quick-add.js';
 import { productCard } from '../components/product-card.js';

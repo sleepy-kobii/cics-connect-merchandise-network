@@ -1,7 +1,15 @@
 import { api } from '../../api.js';
 import {
-  esc, fmtMoney, iconSvg, errorBlock, emptyState, toast, openModal, confirmDialog,
-  debounce, mediaMarkup, fmtDate,
+  esc,
+  fmtMoney,
+  iconSvg,
+  errorBlock,
+  emptyState,
+  toast,
+  openModal,
+  confirmDialog,
+  debounce,
+  mediaMarkup,
 } from '../../dom.js';
 import { adminLayout, wireLayoutEvents } from '../../layouts.js';
 import { createImageField } from '../../components/image-field.js';

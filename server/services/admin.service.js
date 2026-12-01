@@ -583,7 +583,7 @@ export async function resetUserPassword(id, newPassword) {
 
   const hash = bcrypt.hashSync(newPassword, 10);
   // The new password is temporary: the user must set their own at next sign-in.
-  await db().run('UPDATE users SET password_hash = ?, must_change_password = 1 WHERE id = ?', [hash, id]);
+  await db().run('UPDATE users SET password_hash = ?, must_change_password = TRUE WHERE id = ?', [hash, id]);
   // Clearing sessions is what makes this a recovery tool rather than a
   // courtesy: whoever held the old password loses access immediately.
   await db().run('DELETE FROM sessions WHERE user_id = ?', [id]);
@@ -615,9 +615,11 @@ export async function createUser(payload) {
       [],
     );
     const userCode = `USR-${String(Number(seq.n)).padStart(4, '0')}`;
+    // must_change_password is BOOLEAN on PostgreSQL and INTEGER on SQLite; the
+    // TRUE literal (SQLite >= 3.23 stores it as 1) is the one form both accept.
     const info = await t.run(`
       INSERT INTO users (user_code, student_id, first_name, last_name, email, password_hash, role, organization_id, status, must_change_password)
-      VALUES (?,?,?,?,?,?,?,?,?,1)
+      VALUES (?,?,?,?,?,?,?,?,?,TRUE)
     `, [userCode, payload.studentId ?? null, payload.firstName, payload.lastName, payload.email, hash,
       payload.role, org?.id ?? null, payload.status ?? 'active']);
     return { id: Number(info.lastInsertRowid), userCode };

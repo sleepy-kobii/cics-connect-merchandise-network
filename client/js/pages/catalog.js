@@ -1,7 +1,12 @@
 import { api } from '../api.js';
 import {
-  esc, fmtMoney, iconSvg, skeletonCards, errorBlock, emptyState, mediaMarkup,
-  debounce, qs,
+  esc,
+  iconSvg,
+  skeletonCards,
+  errorBlock,
+  emptyState,
+  debounce,
+  qs,
 } from '../dom.js';
 import { studentLayout, wireLayoutEvents, refreshCartBadge } from '../layouts.js';
 import { openQuickAdd } from '../components/quick-add.js';

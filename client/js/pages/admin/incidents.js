@@ -1,7 +1,14 @@
 import { api } from '../../api.js';
 import {
-  esc, fmtDate, fmtRelative, iconSvg, errorBlock, emptyState, toast, openModal,
-  confirmDialog, debounce,
+  esc,
+  fmtDate,
+  fmtRelative,
+  iconSvg,
+  errorBlock,
+  emptyState,
+  toast,
+  openModal,
+  debounce,
 } from '../../dom.js';
 import { adminLayout, wireLayoutEvents } from '../../layouts.js';
 

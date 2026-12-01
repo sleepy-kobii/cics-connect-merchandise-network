@@ -128,7 +128,7 @@ export async function changePassword(userId, { currentPassword, newPassword }) {
   if (!bcrypt.compareSync(currentPassword, row.password_hash)) {
     throw ApiError.unprocessable('Current password is incorrect.', { currentPassword: 'Incorrect.' });
   }
-  await db().run('UPDATE users SET password_hash = ?, must_change_password = 0 WHERE id = ?', [bcrypt.hashSync(newPassword, 10), userId]);
+  await db().run('UPDATE users SET password_hash = ?, must_change_password = FALSE WHERE id = ?', [bcrypt.hashSync(newPassword, 10), userId]);
 }
 
 export { publicUser };
