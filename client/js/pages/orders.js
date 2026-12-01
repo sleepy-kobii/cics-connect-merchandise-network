@@ -173,6 +173,11 @@ export async function orderTrackingPage({ outlet, params }) {
         <span><span class="track-chip__label">Pickup location</span>
           <span class="track-chip__value">${esc(order.pickup.name)}</span></span>
       </div>
+      ${order.pickupDate ? `<div class="track-chip">
+        <span class="track-chip__icon">${iconSvg('clock')}</span>
+        <span><span class="track-chip__label">Pickup schedule</span>
+          <span class="track-chip__value">${esc(order.pickupDate)}${order.pickupTimeSlot ? ` · ${esc(order.pickupTimeSlot)}` : ''}</span></span>
+      </div>` : ''}
       <div class="track-chip">
         <span class="track-chip__icon">${iconSvg('receipt')}</span>
         <span><span class="track-chip__label">Total</span>

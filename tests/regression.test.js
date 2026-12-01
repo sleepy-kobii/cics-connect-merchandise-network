@@ -134,5 +134,125 @@ if (picks.every((p) => p.variantId)) {
   check('student now has exactly 2 orders', mine.length === 2, String(mine.length));
 }
 
+/* -------------------------------------------------------------------------- */
+section('2. Pickup location administration and scheduling');
+
+const campusToday = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Manila', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+const plusDays = (d, n) => { const x = new Date(`${d}T00:00:00Z`); x.setUTCDate(x.getUTCDate() + n); return x.toISOString().slice(0, 10); };
+
+// RBAC: students cannot manage locations; administrators (incl. org-scoped) can.
+const studentManage = await api('/api/admin/pickup-locations', { method: 'POST', token: studentToken, body: { name: 'Nope' } });
+check('student cannot create a pickup location (403)', studentManage.status === 403, String(studentManage.status));
+const scopedList = await api('/api/admin/pickup-locations', { token: scopedAdminToken });
+check('org-scoped admin can list pickup locations (200)', scopedList.status === 200 && Array.isArray(scopedList.json?.data), String(scopedList.status));
+
+const slotLoc = {
+  name: `Regression Desk ${unique}`, building: 'CICS Building', room: 'Room 1', openHours: 'Mon-Fri, 8:00 AM - 5:00 PM',
+  instructions: 'Bring your student ID and order code.', timeSlots: '09:00-10:00, 10:00-11:00', leadDays: 1, maxAdvanceDays: 7, slotCapacity: 1, status: 'active',
+};
+const created = await api('/api/admin/pickup-locations', { method: 'POST', token: superToken, body: slotLoc });
+check('admin creates a pickup location (201)', created.status === 201, `${created.status} ${created.text.slice(0, 120)}`);
+const loc = created.json?.data ?? {};
+check('location comes back shaped (slots parsed, scheduling on)', Array.isArray(loc.timeSlots) && loc.timeSlots.join(',') === '09:00-10:00,10:00-11:00' && loc.schedulingEnabled === true, JSON.stringify(loc.timeSlots));
+check('instructions / lead / window / capacity stored', loc.instructions === slotLoc.instructions && loc.leadDays === 1 && loc.maxAdvanceDays === 7 && loc.slotCapacity === 1);
+
+for (const [bad, label] of [['9am-10am', 'malformed slot'], ['10:00-09:00', 'end before start'], ['09:00-10:00, 09:00-10:00', 'duplicate slot']]) {
+  const r = await api('/api/admin/pickup-locations', { method: 'POST', token: superToken, body: { ...slotLoc, name: `Bad ${label}`, timeSlots: bad } });
+  check(`rejects ${label} (422 with field)`, r.status === 422 && Boolean(r.json?.error?.fields?.timeSlots), `${r.status} ${r.text.slice(0, 80)}`);
+}
+const noName = await api('/api/admin/pickup-locations', { method: 'POST', token: superToken, body: { ...slotLoc, name: '' } });
+check('rejects an empty name (422)', noName.status === 422 && Boolean(noName.json?.error?.fields?.name), String(noName.status));
+
+// Public side: listed with instructions; availability window derived from the rules.
+const pub = (await api('/api/pickup-locations')).json.data;
+const pubLoc = pub.find((l) => l.id === loc.id);
+check('public list includes the new active location', Boolean(pubLoc), pub.map((l) => l.id).join(','));
+check('public payload carries instructions and slots', pubLoc?.instructions === slotLoc.instructions && Array.isArray(pubLoc?.timeSlots));
+const avail = (await api(`/api/pickup-locations/${loc.id}/availability`)).json.data;
+const today = campusToday();
+check('availability: earliest date = today + lead (1)', avail.minDate === plusDays(today, 1), `${avail.minDate} vs ${plusDays(today, 1)}`);
+check('availability: latest date = today + window (7)', avail.maxDate === plusDays(today, 7), `${avail.maxDate}`);
+check('availability: slots listed', Array.isArray(avail.timeSlots) && avail.timeSlots.length === 2);
+const badAvail = await api(`/api/pickup-locations/${loc.id}/availability?date=not-a-date`);
+check('availability rejects a malformed date (422)', badAvail.status === 422, String(badAvail.status));
+
+// Checkout against the scheduled location.
+async function fillCart() {
+  for (const p of picks) {
+    const d = (await api(`/api/products/${byOrg.get(p.code).slug}`)).json.data;
+    const v = d.variants.find((x) => x.id === p.variantId && x.stock >= 1) ?? d.variants.find((x) => x.stock >= 1);
+    if (v) { await api('/api/cart/items', { method: 'POST', token: studentToken, body: { variantId: v.id, quantity: 1 } }); return; }
+  }
+  throw new Error('nothing in stock to fill the cart');
+}
+const contact = { contactName: 'Reg Ression', contactEmail: student.email, contactMobile: '+63 900 000 0000' };
+
+await fillCart();
+const noDate = await api('/api/orders', { method: 'POST', token: studentToken, body: { pickupLocationId: loc.id, ...contact } });
+check('checkout without a schedule at a slot location -> 422 naming both fields', noDate.status === 422 && Boolean(noDate.json?.error?.fields?.pickupDate) && Boolean(noDate.json?.error?.fields?.pickupTimeSlot), `${noDate.status} ${noDate.text.slice(0, 100)}`);
+
+const tooEarly = await api('/api/orders', { method: 'POST', token: studentToken, body: { pickupLocationId: loc.id, ...contact, pickupDate: today, pickupTimeSlot: '09:00-10:00' } });
+check('checkout before the lead time -> 422', tooEarly.status === 422 && tooEarly.json?.error?.fields?.pickupDate, String(tooEarly.status));
+
+const badSlot = await api('/api/orders', { method: 'POST', token: studentToken, body: { pickupLocationId: loc.id, ...contact, pickupDate: plusDays(today, 1), pickupTimeSlot: '23:00-23:30' } });
+check('checkout with a slot the location does not offer -> 422', badSlot.status === 422 && badSlot.json?.error?.fields?.pickupTimeSlot, String(badSlot.status));
+
+const tooFar = await api('/api/orders', { method: 'POST', token: studentToken, body: { pickupLocationId: loc.id, ...contact, pickupDate: plusDays(today, 8), pickupTimeSlot: '09:00-10:00' } });
+check('checkout beyond the booking window -> 422', tooFar.status === 422 && tooFar.json?.error?.fields?.pickupDate, String(tooFar.status));
+
+const cartStill = (await api('/api/cart', { token: studentToken })).json.data;
+check('failed checkouts left the cart intact', cartStill.items.length === 1, String(cartStill.items.length));
+
+const good = await api('/api/orders', { method: 'POST', token: studentToken, body: { pickupLocationId: loc.id, ...contact, pickupDate: plusDays(today, 1), pickupTimeSlot: '09:00-10:00' } });
+check('valid scheduled checkout -> 201', good.status === 201, `${good.status} ${good.text.slice(0, 120)}`);
+check('order stores the pickup date and slot', good.json?.data?.pickupDate === plusDays(today, 1) && good.json?.data?.pickupTimeSlot === '09:00-10:00', JSON.stringify([good.json?.data?.pickupDate, good.json?.data?.pickupTimeSlot]));
+check('order carries the location instructions', good.json?.data?.pickup?.instructions === slotLoc.instructions);
+
+// Capacity 1 per slot: the same slot is now full for that date.
+const after = (await api(`/api/pickup-locations/${loc.id}/availability?date=${plusDays(today, 1)}`)).json.data;
+const first = after.slots.find((s) => s.slot === '09:00-10:00');
+const second = after.slots.find((s) => s.slot === '10:00-11:00');
+check('availability marks the booked slot as full (capacity 1)', first.available === false && first.remaining === 0, JSON.stringify(first));
+check('availability keeps the other slot open', second.available === true, JSON.stringify(second));
+
+const student2 = { firstName: 'Second', lastName: 'Student', studentId: `2098-${unique}`, email: `second.${unique}@cics.edu.ph`, password: PASSWORD };
+await api('/api/auth/register', { method: 'POST', body: student2 });
+const student2Token = await login(student2.email, 'student');
+await fillCartFor(student2Token);
+const full = await api('/api/orders', { method: 'POST', token: student2Token, body: { pickupLocationId: loc.id, ...contact, contactEmail: student2.email, pickupDate: plusDays(today, 1), pickupTimeSlot: '09:00-10:00' } });
+check('checkout into a full slot -> 409', full.status === 409 && full.json?.error?.fields?.pickupTimeSlot, `${full.status} ${full.text.slice(0, 100)}`);
+
+// Partial update keeps what was not sent; deactivate hides the location.
+const renamed = await api(`/api/admin/pickup-locations/${loc.id}`, { method: 'PATCH', token: superToken, body: { name: `${slotLoc.name} Renamed` } });
+check('partial PATCH renames and keeps slots/lead/capacity', renamed.status === 200 && renamed.json.data.name.endsWith('Renamed') && renamed.json.data.timeSlots.length === 2 && renamed.json.data.leadDays === 1 && renamed.json.data.slotCapacity === 1, renamed.text.slice(0, 120));
+const off = await api(`/api/admin/pickup-locations/${loc.id}`, { method: 'PATCH', token: scopedAdminToken, body: { status: 'inactive' } });
+check('admin can deactivate a location (200)', off.status === 200 && off.json.data.status === 'inactive', String(off.status));
+check('deactivated location disappears from the public list', !(await api('/api/pickup-locations')).json.data.some((l) => l.id === loc.id));
+await fillCart();
+const inactive = await api('/api/orders', { method: 'POST', token: studentToken, body: { pickupLocationId: loc.id, ...contact } });
+check('checkout at a deactivated location -> 422', inactive.status === 422, String(inactive.status));
+const adminAll = (await api('/api/admin/pickup-locations', { token: superToken })).json.data;
+check('admin list still shows the inactive location with its order count', adminAll.some((l) => l.id === loc.id && l.status === 'inactive' && l.orderCount >= 1), JSON.stringify(adminAll.find((l) => l.id === loc.id)));
+const on = await api(`/api/admin/pickup-locations/${loc.id}`, { method: 'PATCH', token: superToken, body: { status: 'active' } });
+check('location can be reactivated (200)', on.status === 200 && on.json.data.status === 'active');
+const noDelete = await api(`/api/admin/pickup-locations/${loc.id}`, { method: 'DELETE', token: superToken });
+check('locations cannot be deleted (404/405) — orders keep their reference', noDelete.status === 404 || noDelete.status === 405, String(noDelete.status));
+
+// A location without slots needs no schedule and stores none.
+const plain = await api('/api/admin/pickup-locations', { method: 'POST', token: superToken, body: { name: `Plain Counter ${unique}`, building: 'CICS', status: 'active' } });
+check('location without slots is created as unscheduled', plain.status === 201 && plain.json.data.schedulingEnabled === false && plain.json.data.timeSlots === null, plain.text.slice(0, 100));
+await fillCart();
+const plainCo = await api('/api/orders', { method: 'POST', token: studentToken, body: { pickupLocationId: plain.json.data.id, ...contact, pickupDate: plusDays(today, 2), pickupTimeSlot: '09:00-10:00' } });
+check('unscheduled location: checkout succeeds without requiring a schedule', plainCo.status === 201, `${plainCo.status} ${plainCo.text.slice(0, 100)}`);
+check('unscheduled location: no schedule is stored on the order', plainCo.json?.data?.pickupDate === null && plainCo.json?.data?.pickupTimeSlot === null);
+
+async function fillCartFor(token) {
+  for (const p of picks) {
+    const d = (await api(`/api/products/${byOrg.get(p.code).slug}`)).json.data;
+    const v = d.variants.find((x) => x.stock >= 1);
+    if (v) { await api('/api/cart/items', { method: 'POST', token, body: { variantId: v.id, quantity: 1 } }); return; }
+  }
+}
+
 console.log(`\nRESULT: ${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

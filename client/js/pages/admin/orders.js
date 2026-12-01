@@ -148,6 +148,10 @@ export async function adminOrdersPage({ outlet }) {
               <span class="info-row__value">${esc(order.organization.code)}</span></div>
             <div class="info-row"><span class="info-row__label">Pickup</span>
               <span class="info-row__value">${esc(order.pickup.name)} · ${esc(order.pickup.room)}</span></div>
+            ${order.pickupDate ? `<div class="info-row"><span class="info-row__label">Pickup schedule</span>
+              <span class="info-row__value">${esc(order.pickupDate)}${order.pickupTimeSlot ? ` · ${esc(order.pickupTimeSlot)}` : ''}</span></div>` : ''}
+            ${order.pickup.instructions ? `<div class="info-row"><span class="info-row__label">Instructions</span>
+              <span class="info-row__value" style="white-space:normal">${esc(order.pickup.instructions)}</span></div>` : ''}
             <div class="info-row"><span class="info-row__label">Placed</span>
               <span class="info-row__value">${fmtDate(order.placedAt, { withTime: true })}</span></div>
           </div>

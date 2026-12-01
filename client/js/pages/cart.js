@@ -157,7 +157,7 @@ export async function cartPage({ outlet }) {
     });
   }
 
-  function renderDetailsStage() {
+  async function renderDetailsStage() {
     const defaultLocation = locations[0]?.id;
     body.innerHTML = `
       <div class="cart-layout">
@@ -196,17 +196,23 @@ export async function cartPage({ outlet }) {
           </div>
 
           <div class="card">
-            <div class="card__head"><div class="card__title">Pickup location</div></div>
+            <div class="card__head"><div>
+              <div class="card__title">Pickup location</div>
+              <div class="card__sub">Choose one. Loaded from the registrar of pickup locations.</div>
+            </div></div>
             <div class="card__body">
               <div class="pickup-options">
-                ${locations.map((loc, index) => `
+                ${locations.map((loc) => `
                   <button type="button" class="pickup-option ${loc.id === defaultLocation ? 'is-active' : ''}"
-                    data-location="${loc.id}">
-                    <span class="pickup-option__name">${esc(loc.name)}</span>
-                    <span class="pickup-option__meta">${esc(loc.building)} · ${esc(loc.room)}</span>
+                    data-location="${loc.id}" aria-pressed="${loc.id === defaultLocation}">
+                    <span class="pickup-option__name">${esc(loc.name)}
+                      ${loc.schedulingEnabled ? '<span class="badge badge--blue" style="margin-left:6px">Book a slot</span>' : ''}</span>
+                    <span class="pickup-option__meta">${esc([loc.building, loc.room].filter(Boolean).join(' · '))}</span>
                     <span class="pickup-option__meta">${esc(loc.openHours)}</span>
+                    ${loc.instructions ? `<span class="pickup-option__meta" style="white-space:normal">${esc(loc.instructions)}</span>` : ''}
                   </button>`).join('')}
               </div>
+              <div id="schedule-slot"></div>
             </div>
           </div>
         </div>
@@ -229,30 +235,114 @@ export async function cartPage({ outlet }) {
         </aside>
       </div>`;
 
-    let selectedLocation = defaultLocation;
+    // ---- Pickup location + schedule -------------------------------------
+    let selectedLocation = locations.find((l) => l.id === defaultLocation) ?? null;
+    let schedule = { date: null, slot: null };
+
+    /** Date + time-slot picker for locations that book slots; hidden otherwise. */
+    async function renderSchedule() {
+      const holder = body.querySelector('#schedule-slot');
+      if (!holder) return;
+      schedule = { date: null, slot: null };
+      if (!selectedLocation?.schedulingEnabled) { holder.innerHTML = ''; return; }
+
+      holder.innerHTML = `
+        <div class="card" style="margin-top:16px;box-shadow:none;background:var(--bg-subtle)" id="schedule-card"><div class="card__body">
+          <div class="field">
+            <label class="field__label" for="pickup-date">Pickup date <span style="color:var(--red-600)">*</span></label>
+            <input class="input" id="pickup-date" type="date" style="max-width:220px" />
+            <span class="field__hint" id="pickup-date-hint">Loading available dates…</span>
+          </div>
+          <div class="field" style="margin-top:12px">
+            <label class="field__label">Time slot <span style="color:var(--red-600)">*</span></label>
+            <div class="pickup-options" id="slot-options"><div class="tiny muted">Choose a date to see the slots.</div></div>
+          </div>
+        </div></div>`;
+
+      const dateInput = holder.querySelector('#pickup-date');
+      const hint = holder.querySelector('#pickup-date-hint');
+      let availability = null;
+      try {
+        availability = await api.get(`/pickup-locations/${selectedLocation.id}/availability`);
+      } catch (err) {
+        hint.textContent = err.message;
+        return;
+      }
+      dateInput.min = availability.minDate;
+      dateInput.max = availability.maxDate;
+      dateInput.value = availability.minDate;
+      schedule.date = availability.minDate;
+      hint.textContent = `Bookable from ${availability.minDate} up to ${availability.maxDate}${availability.slotCapacity > 0 ? ` · ${availability.slotCapacity} order${availability.slotCapacity === 1 ? '' : 's'} per slot` : ''}.`;
+
+      dateInput.addEventListener('change', () => loadSlots());
+
+      async function loadSlots() {
+        const date = dateInput.value;
+        const options = holder.querySelector('#slot-options');
+        schedule = { date: null, slot: null };
+        if (!date) { options.innerHTML = '<div class="tiny muted">Choose a date to see the slots.</div>'; return; }
+        options.innerHTML = '<div class="tiny muted">Loading slots…</div>';
+        try {
+          const info = await api.get(`/pickup-locations/${selectedLocation.id}/availability?date=${encodeURIComponent(date)}`);
+          if (!info.slots?.length) { options.innerHTML = '<div class="tiny muted">No slots offered on this date.</div>'; return; }
+          options.innerHTML = info.slots.map((s) => `
+            <button type="button" class="pickup-option" data-slot="${esc(s.slot)}" ${s.available ? '' : 'disabled title="Fully booked"'}>
+              <span class="pickup-option__name">${esc(s.slot)}${s.available ? '' : ' · <span class="badge badge--gray">Full</span>'}</span>
+              ${s.available && s.remaining !== null ? `<span class="pickup-option__meta">${s.remaining} left</span>` : ''}
+            </button>`).join('');
+          options.querySelectorAll('[data-slot]:not([disabled])').forEach((button) => {
+            button.addEventListener('click', () => {
+              options.querySelectorAll('[data-slot]').forEach((b) => { b.classList.remove('is-active'); b.setAttribute('aria-pressed', 'false'); });
+              button.classList.add('is-active');
+              button.setAttribute('aria-pressed', 'true');
+              schedule = { date, slot: button.dataset.slot };
+            });
+          });
+          schedule = { date, slot: null };
+        } catch (err) {
+          options.innerHTML = `<div class="tiny" style="color:var(--red-600)">${esc(err.message)}</div>`;
+        }
+      }
+      await loadSlots();
+    }
 
     body.querySelectorAll('[data-location]').forEach((button) => {
       button.addEventListener('click', () => {
-        body.querySelectorAll('[data-location]').forEach((b) => b.classList.remove('is-active'));
+        body.querySelectorAll('[data-location]').forEach((b) => { b.classList.remove('is-active'); b.setAttribute('aria-pressed', 'false'); });
         button.classList.add('is-active');
-        selectedLocation = Number(button.dataset.location);
+        button.setAttribute('aria-pressed', 'true');
+        selectedLocation = locations.find((l) => l.id === Number(button.dataset.location)) ?? null;
+        renderSchedule();
       });
     });
+    await renderSchedule();
 
     body.querySelector('#back-to-cart').addEventListener('click', () => { stage = 'cart'; render(); });
 
     body.querySelector('#place-order').addEventListener('click', async (event) => {
       const form = body.querySelector('#checkout-form');
       const button = event.currentTarget;
+
+      // Client-side gate for the schedule (the server enforces it regardless).
+      if (selectedLocation?.schedulingEnabled && (!schedule.date || !schedule.slot)) {
+        form.querySelector('.alert--error')?.remove();
+        form.insertAdjacentHTML('afterbegin',
+          `<div class="alert alert--error">${iconSvg('alert')}<span>Please choose a pickup date and time slot for ${esc(selectedLocation.name)}.</span></div>`);
+        body.querySelector('#schedule-card')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        return;
+      }
+
       button.disabled = true;
       button.textContent = 'Placing order…';
 
       try {
         const order = await api.post('/orders', {
-          pickupLocationId: selectedLocation,
+          pickupLocationId: selectedLocation?.id,
           contactName: body.querySelector('#contactName').value.trim(),
           contactEmail: body.querySelector('#contactEmail').value.trim(),
           contactMobile: body.querySelector('#contactMobile').value.trim(),
+          pickupDate: selectedLocation?.schedulingEnabled ? schedule.date : undefined,
+          pickupTimeSlot: selectedLocation?.schedulingEnabled ? schedule.slot : undefined,
         });
         refreshCartBadge(outlet);
         if (order.orderCount > 1) {

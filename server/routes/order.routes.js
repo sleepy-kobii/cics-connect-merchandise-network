@@ -13,6 +13,9 @@ router.post('/', asyncHandler(async (req, res) => {
     contactName: { type: 'string', required: true, maxLength: 120 },
     contactEmail: { type: 'email', required: true },
     contactMobile: { type: 'string', required: true, maxLength: 24 },
+    // Required by the service when the chosen location offers time slots.
+    pickupDate: { type: 'string', maxLength: 10 },
+    pickupTimeSlot: { type: 'string', maxLength: 11 },
   });
   created(res, await orderService.createOrder(req.user.id, body));
 }));
@@ -48,6 +51,8 @@ router.get('/:code/receipt', asyncHandler(async (req, res) => {
     '',
     `Pickup:    ${order.pickup.name}, ${order.pickup.building} ${order.pickup.room}`,
     `Hours:     ${order.pickup.openHours}`,
+    ...(order.pickupDate ? [`Scheduled: ${order.pickupDate} ${order.pickupTimeSlot ?? ''}`.trim()] : []),
+    ...(order.pickup.instructions ? [`Notes:     ${order.pickup.instructions}`] : []),
     '',
     'Pay at pickup — cash accepted at the counter.',
   ];

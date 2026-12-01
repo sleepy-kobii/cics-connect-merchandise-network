@@ -173,10 +173,6 @@ export async function getRelatedProducts(slug, limit = 4) {
   return rows.map((r) => toCard(r, byProduct.get(r.id) ?? []));
 }
 
-export async function listPickupLocations() {
-  return db().all("SELECT id, name, building, room, open_hours AS openHours FROM pickup_locations WHERE status = 'active' ORDER BY id", []);
-}
-
 export async function getOrganizationByCode(code) {
   const row = await db().get(`
     SELECT o.id, o.code, o.name, o.description, o.category, o.accent_color AS accentColor,

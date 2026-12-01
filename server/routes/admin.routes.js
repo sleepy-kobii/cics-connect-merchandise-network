@@ -11,6 +11,7 @@ import * as network from '../services/network.service.js';
 import * as reports from '../services/report.service.js';
 import * as orderService from '../services/order.service.js';
 import * as storage from '../services/storage.service.js';
+import * as pickup from '../services/pickup.service.js';
 
 const router = Router();
 
@@ -198,6 +199,51 @@ router.patch('/organizations/:id', superOnly, asyncHandler(async (req, res) => {
     status: { type: 'enum', values: ['active', 'inactive'] },
   });
   ok(res, await admin.updateOrganization(Number(req.params.id), body));
+}));
+
+// ---------------------------------------------------------------------------
+// Pickup locations — administrators manage where orders are collected and
+// whether a location books time slots. Locations are deactivated, never
+// deleted: orders reference them and must keep their pickup details.
+// ---------------------------------------------------------------------------
+const pickupSchema = (required) => ({
+  name: { type: 'string', required, maxLength: 80 },
+  building: { type: 'string', maxLength: 80 },
+  room: { type: 'string', maxLength: 40 },
+  openHours: { type: 'string', maxLength: 80 },
+  instructions: { type: 'string', maxLength: 500 },
+  // Comma- or newline-separated "HH:MM-HH:MM" ranges; empty = no slot booking.
+  timeSlots: { type: 'string', maxLength: 2000 },
+  leadDays: { type: 'int', min: 0, max: 60, default: 0 },
+  maxAdvanceDays: { type: 'int', min: 1, max: 120, default: 14 },
+  slotCapacity: { type: 'int', min: 0, max: 500, default: 0 },
+  status: { type: 'enum', values: ['active', 'inactive'], default: 'active' },
+});
+
+router.get('/pickup-locations', asyncHandler(async (_req, res) => ok(res, await pickup.listAllLocations())));
+
+router.post('/pickup-locations', asyncHandler(async (req, res) => {
+  const body = validate(req.body, pickupSchema(true));
+  created(res, await pickup.createLocation({
+    ...body,
+    timeSlots: pickup.normalizeTimeSlots(body.timeSlots ?? ''),
+  }));
+}));
+
+router.patch('/pickup-locations/:id', asyncHandler(async (req, res) => {
+  const id = Number.parseInt(req.params.id, 10);
+  if (!Number.isInteger(id) || id < 1) throw ApiError.badRequest('Invalid pickup location.');
+  const current = await pickup.getLocation(id);
+  const body = validate(req.body, pickupSchema(false));
+  // Partial update: only keys the client actually sent are applied; the
+  // validator fills defaults for omitted fields, which must not clobber the
+  // stored values.
+  const provided = Object.fromEntries(Object.keys(req.body ?? {}).filter((k) => k in body).map((k) => [k, body[k]]));
+  const merged = { ...current, ...provided };
+  merged.timeSlots = body.timeSlots !== undefined
+    ? pickup.normalizeTimeSlots(body.timeSlots)
+    : (current.timeSlots ?? []);
+  ok(res, await pickup.updateLocation(id, merged));
 }));
 
 // ---------------------------------------------------------------------------

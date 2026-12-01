@@ -2,6 +2,7 @@ import { db } from '../db/index.js';
 import { ApiError } from '../utils/ApiError.js';
 import { money } from './catalog.service.js';
 import { statusLabelOf } from './helpers.js';
+import { shapeLocation, resolveSchedule } from './pickup.service.js';
 
 /** Display label for a stored order status (shared map in helpers.js). */
 export function statusLabel(status) { return statusLabelOf(status); }
@@ -35,7 +36,10 @@ function mapOrder(row, items, history, pickup, org) {
     organization: org ? { code: org.code, name: org.name, accentColor: org.accent_color } : null,
     pickup: pickup ? {
       id: pickup.id, name: pickup.name, building: pickup.building, room: pickup.room, openHours: pickup.open_hours,
+      instructions: pickup.instructions ?? '',
     } : null,
+    pickupDate: row.pickup_date ?? null,
+    pickupTimeSlot: row.pickup_time_slot ?? null,
     items,
     history,
   };
@@ -77,7 +81,7 @@ async function loadHistory(orderId) {
 // genuinely broken sequence fails loudly instead of spinning forever.
 const ORDER_CODE_RETRIES = 5;
 
-export async function createOrder(userId, { pickupLocationId, contactName, contactEmail, contactMobile }) {
+export async function createOrder(userId, { pickupLocationId, contactName, contactEmail, contactMobile, pickupDate = null, pickupTimeSlot = null }) {
   // Order codes come from `MAX(code) + 1`, which is not atomic. Two checkouts
   // running at the same instant read the same maximum and race for the same
   // code; `orders.order_code` is unique, so the loser's transaction aborts.
@@ -90,7 +94,7 @@ export async function createOrder(userId, { pickupLocationId, contactName, conta
   // attempt sees the code the winner just took.
   for (let attempt = 0; ; attempt += 1) {
     try {
-      return await createOrderOnce(userId, { pickupLocationId, contactName, contactEmail, contactMobile });
+      return await createOrderOnce(userId, { pickupLocationId, contactName, contactEmail, contactMobile, pickupDate, pickupTimeSlot });
     } catch (err) {
       const codeClash = err?.code === '23505' || err?.code === 'SQLITE_CONSTRAINT_UNIQUE';
       if (!codeClash || attempt >= ORDER_CODE_RETRIES) throw err;
@@ -108,7 +112,7 @@ async function nextOrderCode(t) {
   return `CC-${next}`;
 }
 
-async function createOrderOnce(userId, { pickupLocationId, contactName, contactEmail, contactMobile }) {
+async function createOrderOnce(userId, { pickupLocationId, contactName, contactEmail, contactMobile, pickupDate, pickupTimeSlot }) {
   const orderIds = await db().tx(async (t) => {
     const userIdRow = await t.get('SELECT id, role FROM users WHERE id = ?', [userId]);
     if (!userIdRow) throw ApiError.notFound('User not found.');
@@ -124,8 +128,14 @@ async function createOrderOnce(userId, { pickupLocationId, contactName, contactE
 
     if (cartRows.length === 0) throw ApiError.badRequest('Your cart is empty.');
 
-    const pickup = await t.get("SELECT * FROM pickup_locations WHERE id = ? AND status = 'active'", [pickupLocationId]);
-    if (!pickup) throw ApiError.unprocessable('Select a valid pickup location.', { pickupLocationId: 'Required.' });
+    const pickupRow = await t.get("SELECT * FROM pickup_locations WHERE id = ? AND status = 'active'", [pickupLocationId]);
+    if (!pickupRow) throw ApiError.unprocessable('Select a valid pickup location.', { pickupLocationId: 'Required.' });
+    const pickup = shapeLocation(pickupRow);
+
+    // Pickup schedule: required when the location offers time slots, validated
+    // against the location's lead time, booking window, slot list and capacity
+    // (counted on this transaction's connection). Null when not scheduled.
+    const schedule = await resolveSchedule(pickup, { pickupDate, pickupTimeSlot }, t);
 
     // Validate every line BEFORE writing anything, so an invalid line leaves no
     // partial orders behind (the transaction would roll back anyway; this keeps
@@ -148,9 +158,9 @@ async function createOrderOnce(userId, { pickupLocationId, contactName, contactE
     }
 
     const INSERT_ORDER = `
-      INSERT INTO orders (order_code, user_id, organization_id, pickup_location_id, status,
+      INSERT INTO orders (order_code, user_id, organization_id, pickup_location_id, pickup_date, pickup_time_slot, status,
                           subtotal, discount, delivery_fee, total, contact_name, contact_email, contact_mobile)
-      VALUES (?,?,?,?,'processing',?,0,0,?,?,?,?)
+      VALUES (?,?,?,?,?,?,'processing',?,0,0,?,?,?,?)
     `;
     const INSERT_ITEM = `
       INSERT INTO order_items (order_id, variant_id, product_name, variant_label, unit_price, quantity, line_total)
@@ -163,7 +173,8 @@ async function createOrderOnce(userId, { pickupLocationId, contactName, contactE
       const subtotal = lines.reduce((sum, line) => sum + line.base_price * line.quantity, 0);
       const orderCode = await nextOrderCode(t);
       const info = await t.run(INSERT_ORDER,
-        [orderCode, userId, orgId, pickup.id, subtotal, subtotal, contactName, contactEmail, contactMobile]);
+        [orderCode, userId, orgId, pickup.id, schedule.pickupDate, schedule.pickupTimeSlot,
+          subtotal, subtotal, contactName, contactEmail, contactMobile]);
       const orderId = Number(info.lastInsertRowid);
 
       for (const line of lines) {
@@ -203,7 +214,7 @@ async function createOrderOnce(userId, { pickupLocationId, contactName, contactE
 async function findOrderRow(orderId) {
   return await db().get(`
     SELECT o.*, o2.code AS org_code, o2.name AS org_name, o2.accent_color,
-           pl.name AS pickup_name, pl.building, pl.room, pl.open_hours
+           pl.name AS pickup_name, pl.building, pl.room, pl.open_hours, pl.instructions AS pickup_instructions
     FROM orders o
     JOIN organizations o2 ON o2.id = o.organization_id
     JOIN pickup_locations pl ON pl.id = o.pickup_location_id
@@ -211,12 +222,16 @@ async function findOrderRow(orderId) {
   `, [orderId]);
 }
 
+function pickupOf(row) {
+  return { id: row.pickup_location_id, name: row.pickup_name, building: row.building, room: row.room, open_hours: row.open_hours, instructions: row.pickup_instructions ?? '' };
+}
+
 async function shape(row) {
   return mapOrder(
-    { ...row, order_code: row.order_code },
+    row,
     await loadItems(row.id),
     await loadHistory(row.id),
-    { id: row.pickup_location_id, name: row.pickup_name, building: row.building, room: row.room, open_hours: row.open_hours },
+    pickupOf(row),
     { code: row.org_code, name: row.org_name, accent_color: row.accent_color },
   );
 }
@@ -236,7 +251,7 @@ export async function getOrderByCode(userId, orderCode) {
 export async function listOrdersForUser(userId) {
   const rows = await db().all(`
     SELECT o.*, o2.code AS org_code, o2.name AS org_name, o2.accent_color,
-           pl.name AS pickup_name, pl.building, pl.room, pl.open_hours,
+           pl.name AS pickup_name, pl.building, pl.room, pl.open_hours, pl.instructions AS pickup_instructions,
            (SELECT COUNT(*) FROM order_items oi WHERE oi.order_id = o.id) AS item_count
     FROM orders o
     JOIN organizations o2 ON o2.id = o.organization_id

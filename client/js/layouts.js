@@ -13,6 +13,7 @@ const ADMIN_LINKS = [
   { href: '/admin', label: 'Dashboard', icon: 'grid', match: (p) => p === '/admin' },
   { href: '/admin/merchandise', label: 'Merchandise', icon: 'tag', match: (p) => p.startsWith('/admin/merchandise') },
   { href: '/admin/orders', label: 'Orders', icon: 'receipt', match: (p) => p.startsWith('/admin/orders') },
+  { href: '/admin/pickup', label: 'Pickup locations', icon: 'pin', match: (p) => p.startsWith('/admin/pickup') },
   { href: '/admin/inventory', label: 'Inventory', icon: 'box', match: (p) => p.startsWith('/admin/inventory') },
   { href: '/admin/organizations', label: 'Organizations', icon: 'org', superOnly: true, match: (p) => p.startsWith('/admin/organizations') },
   { href: '/admin/network/monitoring', superOnly: true, label: 'Network Monitoring', icon: 'activity', match: (p) => p === '/admin/network/monitoring' },
