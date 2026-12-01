@@ -3,7 +3,7 @@ import { iconSvg, mediaMarkup, toast } from '../dom.js';
 
 const ACCEPTED = ['image/jpeg', 'image/png', 'image/webp'];
 const ACCEPTED_LABEL = 'JPG, PNG or WebP';
-const MAX_BYTES = 5 * 1024 * 1024;
+const MAX_BYTES = 4.5 * 1024 * 1024;
 
 /**
  * Product image field for the admin product form.
@@ -37,7 +37,7 @@ export function createImageField({ product } = {}) {
   wrapper.innerHTML = `
     <div class="image-field__head">
       <span class="field__label">Product image</span>
-      <span class="image-field__hint">${ACCEPTED_LABEL} · up to 5 MB</span>
+      <span class="image-field__hint">${ACCEPTED_LABEL} · up to 4.5 MB</span>
     </div>
     <div class="image-field__body">
       <div class="image-field__preview" data-preview>
@@ -104,8 +104,8 @@ export function createImageField({ product } = {}) {
       return;
     }
     if (file.size > MAX_BYTES) {
-      noteEl.textContent = `That file is ${(file.size / 1024 / 1024).toFixed(1)} MB. The limit is 5 MB.`;
-      toast('Image is too large. The limit is 5 MB.', 'error');
+      noteEl.textContent = `That file is ${(file.size / 1024 / 1024).toFixed(1)} MB. The limit is 4.5 MB.`;
+      toast('Image is too large. The limit is 4.5 MB.', 'error');
       return;
     }
 

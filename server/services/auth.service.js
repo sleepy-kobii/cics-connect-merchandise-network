@@ -25,6 +25,9 @@ function publicUser(row) {
     status: row.status,
     mobileNumber: row.mobile_number,
     lastLoginAt: isoText(row.last_login_at),
+    // Accounts created or reset by an administrator start with a temporary
+    // password; the client forces a change until the user sets their own.
+    mustChangePassword: Boolean(Number(row.must_change_password ?? 0)),
   };
 }
 
@@ -125,7 +128,7 @@ export async function changePassword(userId, { currentPassword, newPassword }) {
   if (!bcrypt.compareSync(currentPassword, row.password_hash)) {
     throw ApiError.unprocessable('Current password is incorrect.', { currentPassword: 'Incorrect.' });
   }
-  await db().run('UPDATE users SET password_hash = ? WHERE id = ?', [bcrypt.hashSync(newPassword, 10), userId]);
+  await db().run('UPDATE users SET password_hash = ?, must_change_password = 0 WHERE id = ?', [bcrypt.hashSync(newPassword, 10), userId]);
 }
 
 export { publicUser };

@@ -79,6 +79,9 @@ export async function productPage({ outlet, params }) {
     return null;
   };
 
+  // Only real images are shown — no placeholder thumbnails repeating the main image.
+  const gallery = [...new Set([...(product.images ?? []), product.imageUrl].filter(Boolean))];
+
   function render() {
     const stock = stockFor(selection);
     const variant = selectedVariant();
@@ -94,11 +97,11 @@ export async function productPage({ outlet, params }) {
 
       <div class="pdp">
         <div class="pdp__gallery">
-          <div class="pdp__main">${mediaMarkup(product)}</div>
-          <div class="pdp__thumbs">
-            ${[0, 1, 2, 3].map((i) => `<button class="pdp__thumb ${i === 0 ? 'is-active' : ''}"
-              aria-label="View image ${i + 1}" data-thumb="${i}">${mediaMarkup(product)}</button>`).join('')}
-          </div>
+          <div class="pdp__main" id="pdp-main">${mediaMarkup(product)}</div>
+          ${gallery.length > 1 ? `<div class="pdp__thumbs">
+            ${gallery.map((src, i) => `<button class="pdp__thumb ${i === 0 ? 'is-active' : ''}"
+              aria-label="View image ${i + 1}" data-thumb="${i}">${mediaMarkup({ ...product, imageUrl: src })}</button>`).join('')}
+          </div>` : ''}
         </div>
 
         <div>
@@ -205,6 +208,9 @@ export async function productPage({ outlet, params }) {
       button.addEventListener('click', () => {
         container.querySelectorAll('[data-thumb]').forEach((b) => b.classList.remove('is-active'));
         button.classList.add('is-active');
+        const main = container.querySelector('#pdp-main');
+        const img = button.querySelector('img');
+        if (main && img) main.innerHTML = img.outerHTML;
       });
     });
 

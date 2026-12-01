@@ -353,5 +353,191 @@ const orgs = (await api('/api/organizations')).json.data;
 check('organizations endpoint exposes code, name and accentColor for the section headers',
   ['JPCS', 'INTESS', 'ACCESS', 'SC'].every((c) => { const o = orgs.find((x) => x.code === c); return o && o.name && o.accentColor; }), JSON.stringify(orgs.map((o) => [o.code, o.name, o.accentColor])));
 
+/* -------------------------------------------------------------------------- */
+section('5. Network registry: VLAN preservation, VLANs, topology links, IP addresses');
+{ // block scope: section-local names must not clash with earlier sections
+const vlans = (await api('/api/admin/network/vlans', { token: superToken })).json.data;
+check('VLAN registry lists the seeded VLANs with usage counts', vlans.length >= 4 && vlans.every((v) => Number.isInteger(v.vlanId) && Number.isInteger(v.deviceCount)), JSON.stringify(vlans.map((v) => [v.vlanId, v.deviceCount, v.ipCount])));
+check('students cannot read the VLAN registry (403)', (await api('/api/admin/network/vlans', { token: studentToken })).status === 403);
+
+const vlanNumber = 50 + (Number(unique.slice(-2)) % 50);
+const vlan50 = await api('/api/admin/network/vlans', { method: 'POST', token: superToken, body: { vlanId: vlanNumber, name: `Regression ${unique}`, subnet: `192.168.${vlanNumber}.0/24`, location: 'Test' } });
+check(`VLAN ${vlanNumber} is created (201)`, vlan50.status === 201 && vlan50.json.data.vlanId === vlanNumber, vlan50.text.slice(0, 120));
+check('duplicate VLAN number -> 409', (await api('/api/admin/network/vlans', { method: 'POST', token: superToken, body: { vlanId: vlanNumber, name: 'Dup' } })).status === 409);
+check('out-of-range VLAN id -> 422', (await api('/api/admin/network/vlans', { method: 'POST', token: superToken, body: { vlanId: 5000, name: 'Bad' } })).status === 422);
+const renamed = await api(`/api/admin/network/vlans/${vlan50.json.data.id}`, { method: 'PATCH', token: superToken, body: { name: `Renamed ${unique}` } });
+check('VLAN can be renamed (200)', renamed.status === 200 && renamed.json.data.name.startsWith('Renamed') && renamed.json.data.vlanId === vlanNumber);
+
+// Device edit must preserve the VLAN unless it is explicitly changed (audit B3).
+const devices = (await api('/api/admin/devices?limit=50', { token: superToken })).json.data;
+const withVlan = devices.find((d) => d.vlanId !== null);
+check('a seeded device has a VLAN to test with', Boolean(withVlan), JSON.stringify(devices.map((d) => [d.hostname, d.vlanId])));
+const nameOnly = await api(`/api/admin/devices/${withVlan.id}`, { method: 'PATCH', token: superToken, body: { deviceName: `${withVlan.deviceName} (checked)` } });
+check('editing only the name keeps the VLAN', nameOnly.status === 200 && nameOnly.json.data.vlanId === withVlan.vlanId, JSON.stringify({ before: withVlan.vlanId, after: nameOnly.json?.data?.vlanId }));
+const cleared = await api(`/api/admin/devices/${withVlan.id}`, { method: 'PATCH', token: superToken, body: { vlanId: null } });
+check('explicit null detaches the VLAN', cleared.status === 200 && cleared.json.data.vlanId === null, JSON.stringify(cleared.json?.data?.vlanId));
+const restored = await api(`/api/admin/devices/${withVlan.id}`, { method: 'PATCH', token: superToken, body: { vlanId: withVlan.vlanId } });
+check('VLAN can be set again (200)', restored.status === 200 && restored.json.data.vlanId === withVlan.vlanId);
+check('unknown VLAN on edit -> 422 (not silently detached)', (await api(`/api/admin/devices/${withVlan.id}`, { method: 'PATCH', token: superToken, body: { vlanId: 9999 } })).status === 422);
+check('VLAN still intact after the rejected edit', (await api(`/api/admin/devices/${withVlan.id}`, { token: superToken })).json.data.vlanId === withVlan.vlanId);
+await api(`/api/admin/devices/${withVlan.id}`, { method: 'PATCH', token: superToken, body: { deviceName: withVlan.deviceName } });
+const badCreate = await api('/api/admin/devices', { method: 'POST', token: superToken, body: { hostname: `RT-TEST-${unique}`, deviceName: 'Test', deviceType: 'router', vlanId: 9999 } });
+check('creating a device with an unknown VLAN -> 422', badCreate.status === 422, String(badCreate.status));
+const tempDevice = await api('/api/admin/devices', { method: 'POST', token: superToken, body: { hostname: `RT-T${unique.slice(-4)}`, deviceName: `Regression router ${unique}`, deviceType: 'router', vlanId: vlanNumber, status: 'offline' } });
+check('device created on the new VLAN (201)', tempDevice.status === 201 && tempDevice.json.data.vlanId === vlanNumber, tempDevice.text.slice(0, 120));
+check('the new VLAN reports one device', (await api('/api/admin/network/vlans', { token: superToken })).json.data.find((v) => v.vlanId === vlanNumber).deviceCount === 1);
+check('deleting a VLAN in use -> 409', (await api(`/api/admin/network/vlans/${vlan50.json.data.id}`, { method: 'DELETE', token: superToken })).status === 409);
+check('deleting VLAN 10 (in use by seeded devices) -> 409', (await api(`/api/admin/network/vlans/${vlans.find((v) => v.vlanId === 10).id}`, { method: 'DELETE', token: superToken })).status === 409);
+
+// Topology links
+const links0 = (await api('/api/admin/network/links', { token: superToken })).json.data;
+check('seeded topology links are listed with hostnames and source', links0.length >= 5 && links0.every((l) => l.parentHostname && l.source === 'manual'), `${links0.length} links`);
+const tempId = tempDevice.json.data.id;
+const selfLink = await api('/api/admin/network/links', { method: 'POST', token: superToken, body: { parentDeviceId: tempId, childDeviceId: tempId } });
+check('self-link -> 422', selfLink.status === 422, String(selfLink.status));
+const existingChild = links0[0];
+const dupUplink = await api('/api/admin/network/links', { method: 'POST', token: superToken, body: { parentDeviceId: tempId, childDeviceId: existingChild.child } });
+check('second uplink for a device -> 409', dupUplink.status === 409, `${dupUplink.status} ${dupUplink.text.slice(0, 100)}`);
+const firstLink = await api('/api/admin/network/links', { method: 'POST', token: superToken, body: { parentDeviceId: existingChild.parent, childDeviceId: tempId, source: 'manual' } });
+check('new device linked under a core device (201)', firstLink.status === 201 && firstLink.json.data.child === tempId && firstLink.json.data.source === 'manual', firstLink.text.slice(0, 120));
+const selfUplink = await api(`/api/admin/network/links/${firstLink.json.data.id}`, { method: 'PATCH', token: superToken, body: { parentDeviceId: tempId } });
+check('reparenting a link onto its own child -> 422', selfUplink.status === 422, String(selfUplink.status));
+// Loop: with a seeded chain X -> Y -> Z (A: parent X child Y; B: parent Y child Z),
+// pointing A's parent at Z would make X hang under its own grandchild.
+const linkA = links0.find((a) => links0.some((b) => b.parent === a.child && b.child !== a.parent));
+check('a two-hop chain exists in the seed to test loop detection', Boolean(linkA));
+const linkB = links0.find((b) => b.parent === linkA.child);
+const loop = await api(`/api/admin/network/links/${linkA.id}`, { method: 'PATCH', token: superToken, body: { parentDeviceId: linkB.child } });
+check('reparenting a node under its own descendant -> 409 (loop)', loop.status === 409, `${loop.status} ${loop.text.slice(0, 100)}`);
+check('the rejected repoint left the link untouched', (await api('/api/admin/network/links', { token: superToken })).json.data.find((l) => l.id === linkA.id).parent === linkA.parent);
+const reparent = await api(`/api/admin/network/links/${firstLink.json.data.id}`, { method: 'PATCH', token: superToken, body: { parentDeviceId: existingChild.child } });
+check('a valid repoint works (200)', reparent.status === 200 && reparent.json.data.parent === existingChild.child, reparent.text.slice(0, 100));
+const topo = (await api('/api/admin/network/topology', { token: superToken })).json.data;
+check('topology exposes link ids and sources', topo.links.every((l) => l.id && l.source) && topo.links.some((l) => l.child === tempId));
+check('students cannot create links (403)', (await api('/api/admin/network/links', { method: 'POST', token: studentToken, body: { parentDeviceId: 1, childDeviceId: 2 } })).status === 403);
+check('link can be removed (200)', (await api(`/api/admin/network/links/${firstLink.json.data.id}`, { method: 'DELETE', token: superToken })).status === 200);
+check('removing an unknown link -> 404', (await api('/api/admin/network/links/999999', { method: 'DELETE', token: superToken })).status === 404);
+check('temp device removed', (await api(`/api/admin/devices/${tempId}`, { method: 'DELETE', token: superToken })).status === 200);
+check('the now-unused VLAN can be deleted (200)', (await api(`/api/admin/network/vlans/${vlan50.json.data.id}`, { method: 'DELETE', token: superToken })).status === 200);
+
+// IP addresses: edit / assign / release / delete
+const ips = (await api('/api/admin/ip-addresses?limit=50', { token: superToken })).json.data;
+check('IP registry lists addresses', ips.items.length > 0, `${ips.items.length} addresses`);
+const freeIp = ips.items.find((i) => i.status !== 'assigned') ?? ips.items[0];
+const reserved = await api('/api/admin/ip-addresses', { method: 'POST', token: superToken, body: { ipAddress: `10.99.${unique.slice(-3) % 250 + 1}.${unique.slice(-2) % 250 + 1}`, vlanId: 10, note: 'regression' } });
+check('new address can be reserved (201)', reserved.status === 201, reserved.text.slice(0, 100));
+const ipId = reserved.json?.data?.id ?? freeIp.id;
+const target = devices.find((d) => !ips.items.some((i) => i.device === d.hostname));
+const assigned = await api(`/api/admin/ip-addresses/${ipId}`, { method: 'PATCH', token: superToken, body: { deviceId: target.id } });
+check('address can be assigned to a device (200, status assigned)', assigned.status === 200 && assigned.json.data.status === 'assigned' && assigned.json.data.deviceId === target.id, assigned.text.slice(0, 140));
+check('device list now shows the assigned address', (await api(`/api/admin/devices/${target.id}`, { token: superToken })).json.data.ipAddress === (assigned.json.data.ipAddress ?? assigned.json.data.ip_address));
+const otherIp = ips.items.find((i) => i.id !== ipId);
+const doubleAssign = await api(`/api/admin/ip-addresses/${otherIp.id}`, { method: 'PATCH', token: superToken, body: { deviceId: target.id } });
+check('a second address for the same device -> 409', doubleAssign.status === 409, String(doubleAssign.status));
+const released = await api(`/api/admin/ip-addresses/${ipId}`, { method: 'PATCH', token: superToken, body: { status: 'available' } });
+check('address can be released (200, device cleared)', released.status === 200 && released.json.data.status === 'available' && released.json.data.deviceId === null);
+check('"assigned" without a device -> 422', (await api(`/api/admin/ip-addresses/${ipId}`, { method: 'PATCH', token: superToken, body: { status: 'assigned' } })).status === 422);
+check('unknown device -> 422', (await api(`/api/admin/ip-addresses/${ipId}`, { method: 'PATCH', token: superToken, body: { deviceId: 999999 } })).status === 422);
+check('students cannot edit addresses (403)', (await api(`/api/admin/ip-addresses/${ipId}`, { method: 'PATCH', token: studentToken, body: { status: 'reserved' } })).status === 403);
+check('address can be removed (200)', (await api(`/api/admin/ip-addresses/${ipId}`, { method: 'DELETE', token: superToken })).status === 200);
+check('removed address is gone (404 on second delete)', (await api(`/api/admin/ip-addresses/${ipId}`, { method: 'DELETE', token: superToken })).status === 404);
+
+/* -------------------------------------------------------------------------- */
+section('6. Incidents: timeline, technician assignment, resolution notes, alert-sourced incidents, exports');
+const offlineDevice = devices.find((d) => d.status === 'offline');
+const inc = await api('/api/admin/incidents', { method: 'POST', token: superToken, body: { title: `Regression incident ${unique}`, description: 'Created by the regression suite', deviceId: offlineDevice.id, severity: 'high' } });
+check('incident created (201)', inc.status === 201, inc.text.slice(0, 120));
+const incDetail0 = (await api(`/api/admin/incidents/${inc.json.data.id}`, { token: superToken })).json.data;
+check('detail exposes description, device, assignee and a created event', incDetail0.description.startsWith('Created by') && incDetail0.device === offlineDevice.hostname && incDetail0.events.length === 1 && incDetail0.events[0].type === 'created', JSON.stringify(incDetail0.events));
+const carlos = (await api('/api/admin/users?role=admin&limit=50', { token: superToken })).json.data.items.find((u) => u.email.startsWith('carlos.'));
+const edited = await api(`/api/admin/incidents/${inc.json.data.id}`, { method: 'PATCH', token: superToken, body: { severity: 'critical', title: `Regression incident ${unique} (escalated)` } });
+check('open incident details can be edited (200) and logged as a note', edited.status === 200 && edited.json.data.severity === 'critical' && edited.json.data.events.some((e) => e.type === 'note' && /severity/.test(e.note)), JSON.stringify(edited.json?.data?.events?.map((e) => e.type)));
+const ack = await api(`/api/admin/incidents/${inc.json.data.id}/status`, { method: 'PATCH', token: superToken, body: { status: 'acknowledged', assigneeId: carlos.id } });
+check('acknowledge with an explicit technician (200)', ack.status === 200 && ack.json.data.assigneeId === carlos.id, ack.text.slice(0, 120));
+const incDetail1 = (await api(`/api/admin/incidents/${inc.json.data.id}`, { token: superToken })).json.data;
+check('assignee recorded and timeline shows reassignment + acknowledgement', incDetail1.assignee === carlos.fullName && incDetail1.events.map((e) => e.type).join(',') === 'created,note,assignee_changed,acknowledged', JSON.stringify(incDetail1.events.map((e) => e.type)));
+const badTech = await api(`/api/admin/incidents/${inc.json.data.id}/status`, { method: 'PATCH', token: superToken, body: { status: 'resolved', assigneeId: student.json?.id ?? 0 } });
+check('a student cannot be assigned as technician (422)', badTech.status === 422 || badTech.status === 409, `${badTech.status}`);
+const resolved = await api(`/api/admin/incidents/${inc.json.data.id}/status`, { method: 'PATCH', token: superToken, body: { status: 'resolved', notes: 'Power cable reseated; device back online.' } });
+check('resolve with notes (200)', resolved.status === 200, resolved.text.slice(0, 120));
+const incDetail2 = (await api(`/api/admin/incidents/${inc.json.data.id}`, { token: superToken })).json.data;
+check('resolution notes stored and present in the timeline', incDetail2.resolutionNotes.startsWith('Power cable') && incDetail2.events.at(-1).type === 'resolved' && incDetail2.events.at(-1).note.startsWith('Power cable') && incDetail2.resolvedAt, JSON.stringify(incDetail2.events.at(-1)));
+check('list rows carry the resolution notes', (await api('/api/admin/incidents?limit=50', { token: superToken })).json.data.items.find((i) => i.id === inc.json.data.id)?.resolutionNotes?.startsWith('Power cable'));
+check('resolved incident cannot transition further (409)', (await api(`/api/admin/incidents/${inc.json.data.id}/status`, { method: 'PATCH', token: superToken, body: { status: 'acknowledged' } })).status === 409);
+check('resolved incident cannot be edited (409)', (await api(`/api/admin/incidents/${inc.json.data.id}`, { method: 'PATCH', token: superToken, body: { title: 'x' } })).status === 409);
+check('unknown incident -> 404', (await api('/api/admin/incidents/999999', { token: superToken })).status === 404);
+
+// Alerts -> incidents (manual, from stored state)
+const alerts = (await api('/api/admin/network/alerts', { token: superToken })).json.data;
+check('alerts carry device ids and a kind', alerts.length > 0 && alerts.every((a) => a.kind && a.deviceId), JSON.stringify(alerts.map((a) => [a.kind, a.deviceId])));
+check('the offline device raises a critical status alert', alerts.some((a) => a.kind === 'status' && a.severity === 'critical' && a.deviceId === offlineDevice.id));
+const fromAlert = alerts.find((a) => a.kind === 'status');
+const alertInc = await api('/api/admin/incidents', { method: 'POST', token: superToken, body: { title: fromAlert.title, description: fromAlert.detail, deviceId: fromAlert.deviceId, location: fromAlert.location ?? '', severity: fromAlert.severity, source: 'alert' } });
+const alertIncDetail = (await api(`/api/admin/incidents/${alertInc.json.data.id}`, { token: superToken })).json.data;
+check('incident can be raised from an alert and is marked as alert-sourced in its timeline', alertInc.status === 201 && /monitoring alert/.test(alertIncDetail.events[0].note), alertIncDetail.events[0]?.note);
+
+// Exports
+const devCsv = await api('/api/admin/reports/export?report=devices', { token: superToken });
+check('devices export is a CSV of device rows (not the summary report)', devCsv.status === 200 && devCsv.text.startsWith('"Hostname","Device"') && devCsv.text.includes(offlineDevice.hostname) && devCsv.text.includes('"VLAN"'), devCsv.text.slice(0, 80));
+const incCsv = await api('/api/admin/reports/export?report=incidents', { token: superToken });
+check('incidents export is a CSV of incident rows with resolution notes', incCsv.status === 200 && incCsv.text.startsWith('"Code"') && incCsv.text.includes('Power cable reseated'), incCsv.text.slice(0, 80));
+check('students cannot export devices (403)', (await api('/api/admin/reports/export?report=devices', { token: studentToken })).status === 403);
+check('org-scoped admins cannot export incidents (403)', (await api('/api/admin/reports/export?report=incidents', { token: scopedAdminToken })).status === 403);
+
+/* -------------------------------------------------------------------------- */
+section('7. User management: temporary passwords, forced change, sorting, created date');
+const tempUser = { firstName: 'Temp', lastName: `User ${unique.slice(-4)}`, email: `temp.${unique}@cics.edu.ph`, password: 'Temp#Pass2026!', role: 'student', status: 'active' };
+const created = await api('/api/admin/users', { method: 'POST', token: superToken, body: tempUser });
+check('admin creates a user (201)', created.status === 201, created.text.slice(0, 120));
+const firstLogin = await api('/api/auth/login', { method: 'POST', body: { identifier: tempUser.email, password: tempUser.password, expectedRole: 'student' } });
+check('first login succeeds and flags mustChangePassword', firstLogin.status === 200 && firstLogin.json.data.user.mustChangePassword === true, JSON.stringify(firstLogin.json?.data?.user));
+const meBefore = (await api('/api/auth/me', { token: firstLogin.json.data.token })).json.data;
+check('/auth/me reports the temporary-password flag', meBefore.mustChangePassword === true);
+const wrongCurrent = await api('/api/auth/change-password', { method: 'POST', token: firstLogin.json.data.token, body: { currentPassword: 'wrong-password', newPassword: 'Another#Pass2026' } });
+check('change-password rejects a wrong current password (422)', wrongCurrent.status === 422, String(wrongCurrent.status));
+const changed = await api('/api/auth/change-password', { method: 'POST', token: firstLogin.json.data.token, body: { currentPassword: tempUser.password, newPassword: 'Another#Pass2026' } });
+check('change-password accepts the temporary password (200)', changed.status === 200, changed.text.slice(0, 120));
+const secondLogin = await api('/api/auth/login', { method: 'POST', body: { identifier: tempUser.email, password: 'Another#Pass2026', expectedRole: 'student' } });
+check('after the change the flag is cleared', secondLogin.status === 200 && secondLogin.json.data.user.mustChangePassword === false);
+check('the old temporary password no longer works', (await api('/api/auth/login', { method: 'POST', body: { identifier: tempUser.email, password: tempUser.password, expectedRole: 'student' } })).status === 401);
+// Admin reset re-arms the flag.
+const tempUserId = created.json.data.id ?? (await api(`/api/admin/users?q=${encodeURIComponent(tempUser.email)}`, { token: superToken })).json.data.items[0].id;
+await api(`/api/admin/users/${tempUserId}/reset-password`, { method: 'POST', token: superToken, body: { newPassword: 'Reset#Pass2026!' } });
+const afterReset = await api('/api/auth/login', { method: 'POST', body: { identifier: tempUser.email, password: 'Reset#Pass2026!', expectedRole: 'student' } });
+check('an administrator reset re-arms mustChangePassword', afterReset.status === 200 && afterReset.json.data.user.mustChangePassword === true);
+await api('/api/auth/change-password', { method: 'POST', token: afterReset.json.data.token, body: { currentPassword: 'Reset#Pass2026!', newPassword: 'Final#Pass2026' } });
+
+const byCreated = (await api('/api/admin/users?limit=100&sort=created&dir=desc', { token: superToken })).json.data;
+const createdDesc = byCreated.items.map((u) => u.createdAt);
+check('users carry createdAt and sort newest-first by creation (second precision)',
+  byCreated.items.length > 5 && byCreated.items.every((u) => u.createdAt)
+  && createdDesc.every((d, i) => i === 0 || createdDesc[i - 1] >= d)
+  && byCreated.items.slice(0, 3).some((u) => u.email === tempUser.email),
+  JSON.stringify(byCreated.items.slice(0, 3).map((u) => [u.email, u.createdAt])));
+const byName = (await api('/api/admin/users?limit=100&sort=name&dir=asc', { token: superToken })).json.data;
+const names = byName.items.map((u) => u.fullName.toLowerCase());
+check('users sort alphabetically by name', JSON.stringify(names) === JSON.stringify([...names].sort()), names.slice(0, 4).join(', '));
+const supers = (await api('/api/admin/users?role=super_admin&limit=50', { token: superToken })).json.data;
+check('role filter can list super admins only', supers.items.length >= 1 && supers.items.every((u) => u.role === 'super_admin'));
+check('invalid sort falls back to id ordering without error', (await api('/api/admin/users?sort=evil;drop&limit=5', { token: superToken })).status === 200);
+check('the users table shows the temporary-password flag for reset accounts', (await api(`/api/admin/users?q=${encodeURIComponent('temp.')}&limit=50`, { token: superToken })).json.data.items.some((u) => u.email === tempUser.email && u.mustChangePassword === false));
+
+/* -------------------------------------------------------------------------- */
+section('8. Activity log (audit trail) and upload limit');
+const logs = (await api('/api/admin/activity-logs?limit=100', { token: superToken })).json;
+check('administrative actions are recorded', logs.data.length >= 10 && logs.meta.total >= 10, `${logs.data.length} rows`);
+const actions = new Set(logs.data.map((l) => l.action));
+check('recorded actions include users, incidents, VLANs, links, devices and IPs', ['user.create', 'user.reset_password', 'incident.create', 'incident.resolved', 'vlan.create', 'vlan.delete', 'link.create', 'link.delete', 'device.create', 'device.delete', 'ip.update', 'ip.delete'].every((a) => actions.has(a)), JSON.stringify([...actions]));
+check('entries name the acting administrator', logs.data.every((l) => l.actor || l.actorEmail) && logs.data.some((l) => l.actorEmail === 'ana.delacruz@cics.edu.ph'), JSON.stringify([...new Set(logs.data.map((l) => l.actor))]));
+check('entries never contain password material', !logs.data.some((l) => /pass|hash|token/i.test(JSON.stringify(l.meta))));
+const filtered = (await api('/api/admin/activity-logs?action=incident.create&limit=50', { token: superToken })).json;
+check('filtering by action returns only that action', filtered.data.length >= 2 && filtered.data.every((l) => l.action === 'incident.create'));
+check('org admins cannot read the activity log (403)', (await api('/api/admin/activity-logs', { token: scopedAdminToken })).status === 403);
+check('students cannot read the activity log (403)', (await api('/api/admin/activity-logs', { token: studentToken })).status === 403);
+const storage = (await api('/api/admin/product-images/limits', { token: superToken })).json?.data;
+check('upload limit is advertised as 4.5 MB (Vercel body limit)', storage && Math.round(storage.maxBytes / 1024 / 1024 * 10) / 10 === 4.5, JSON.stringify(storage));
+
+} // end network/users/activity block
+
 console.log(`\nRESULT: ${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

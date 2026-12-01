@@ -1,6 +1,8 @@
 import { api } from '../../api.js';
-import { esc, iconSvg, errorBlock, loadingBlock, toast } from '../../dom.js';
+import { esc, iconSvg, errorBlock, loadingBlock, toast, openModal, confirmDialog } from '../../dom.js';
 import { adminLayout, wireLayoutEvents } from '../../layouts.js';
+import { navigate } from '../../router.js';
+import { fetchDevices, deviceOptions } from '../../components/network-options.js';
 
 const TYPE_LABEL = {
   router: 'Router', switch: 'Switch', access_point: 'Access point',
@@ -40,8 +42,8 @@ function buildTree(nodes, links) {
   }
 
   const nodeMarkup = (node) => `
-    <div class="topo-node topo-node--${node.status}" data-node-id="${node.id}"
-         title="${esc(node.hostname)} · ${esc(node.label ?? '')} · ${esc(node.location ?? '')}">
+    <div class="topo-node topo-node--${node.status}" data-node-id="${node.id}" role="link" tabindex="0"
+         title="${esc(node.hostname)} · ${esc(node.label ?? '')} · ${esc(node.location ?? '')} — open device details">
       <span class="topo-node__dot" style="background:${STATUS_COLOR[node.status] ?? 'var(--text-400)'}"></span>
       <span class="topo-node__text">
         <span class="topo-node__name">${esc(node.hostname)}</span>
@@ -103,6 +105,7 @@ export async function adminTopologyPage({ outlet }) {
       </div>
       <div class="page-head__actions">
         <button class="btn btn--ghost" id="refresh-topology">${iconSvg('refresh')} Refresh</button>
+        <button class="btn btn--primary" id="manage-links">${iconSvg('network')} Manage connections</button>
       </div>
     </div>
     <div id="topo-body">${loadingBlock('Building topology…')}</div>
@@ -396,6 +399,86 @@ export async function adminTopologyPage({ outlet }) {
   outlet.querySelector('#refresh-topology').addEventListener('click', () => {
     toast('Topology refreshed.');
     load();
+  });
+
+  // Nodes open the device page. Panning never starts on a node (see
+  // wireInteractions), so a click on a node is always a navigation.
+  body.addEventListener('click', (event) => {
+    const node = event.target.closest('[data-node-id]');
+    if (!node) return;
+    navigate(`/admin/network/devices/${node.dataset.nodeId}`);
+  });
+  body.addEventListener('keydown', (event) => {
+    if (event.key !== 'Enter' && event.key !== ' ') return;
+    const node = event.target.closest('[data-node-id]');
+    if (!node) return;
+    event.preventDefault();
+    navigate(`/admin/network/devices/${node.dataset.nodeId}`);
+  });
+
+  /**
+   * Uplink records behind the map. Every link is manual — nothing is
+   * discovered — and a device has at most one uplink, so the editor offers
+   * "add / repoint / remove" rather than free-form edges.
+   */
+  outlet.querySelector('#manage-links').addEventListener('click', async () => {
+    const [devices, links] = await Promise.all([fetchDevices(), api.get('/admin/network/links')]);
+    const hostnames = Object.fromEntries(devices.map((d) => [d.id, d.hostname]));
+    const hostname = (id) => hostnames[id] ?? `#${id}`;
+    const modal = openModal({
+      title: 'Manage connections',
+      subtitle: 'Each device has one uplink. Connections are manual records; nothing is auto-discovered.',
+      wide: true,
+      body: `<div id="links-editor">
+        <table class="table" style="font-size:12.5px">
+          <thead><tr><th>Uplink (parent)</th><th>Connected device (child)</th><th>Source</th><th></th></tr></thead>
+          <tbody>
+            ${links.map((l) => `<tr data-link="${l.id}" data-child-name="${esc(l.childHostname ?? hostname(l.child))}">
+              <td><select class="select" data-link-parent aria-label="Uplink for ${esc(hostname(l.child))}">${deviceOptions(devices, l.parent, { none: '— none —' })}</select></td>
+              <td class="table__strong">${esc(hostname(l.child))}</td>
+              <td class="tiny muted">${l.source === 'discovered' ? 'discovered' : 'manual'}</td>
+              <td><button type="button" class="btn btn--danger btn--xs" data-link-remove="${l.id}" aria-label="Remove connection">✕</button></td>
+            </tr>`).join('') || '<tr><td colspan="4" class="muted">No connections yet. Add the first one below.</td></tr>'}
+          </tbody>
+        </table>
+        <div class="form-row" style="margin-top:14px">
+          <div class="field"><label class="field__label">Connected device (child)</label>
+            <select class="select" id="new-link-child">${deviceOptions(devices, '', { none: '— select device —', noneValue: '' })}</select></div>
+          <div class="field"><label class="field__label">Uplink (parent)</label>
+            <select class="select" id="new-link-parent">${deviceOptions(devices, '', { none: '— select uplink —', noneValue: '' })}</select></div>
+        </div>
+        <div id="links-alert"></div>
+      </div>`,
+      footer: `<button class="btn btn--ghost" data-act="cancel">Close</button>
+               <button class="btn btn--primary" id="add-link">${iconSvg('plus')} Add connection</button>`,
+    });
+    const alertEl = modal.root.querySelector('#links-alert');
+    const fail = (err) => { alertEl.innerHTML = `<div class="alert alert--error">${iconSvg('alert')}<span>${esc(err.message)}</span></div>`; };
+    modal.root.querySelector('[data-act="cancel"]').addEventListener('click', () => { modal.close(); load(); });
+    modal.root.querySelector('#add-link').addEventListener('click', async () => {
+      const child = modal.root.querySelector('#new-link-child').value;
+      const parent = modal.root.querySelector('#new-link-parent').value;
+      if (!child || !parent) { fail(new Error('Choose both the connected device and its uplink.')); return; }
+      try {
+        await api.post('/admin/network/links', { parentDeviceId: Number(parent), childDeviceId: Number(child), source: 'manual' });
+        toast('Connection added.', 'success');
+        modal.close();
+        load();
+        outlet.querySelector('#manage-links').click();
+      } catch (err) { fail(err); }
+    });
+    modal.root.querySelectorAll('[data-link-remove]').forEach((button) => button.addEventListener('click', async () => {
+      const row = button.closest('[data-link]');
+      if (!(await confirmDialog({ title: 'Remove connection?', message: `${row.dataset.childName} will appear as unlinked in the topology.`, confirmLabel: 'Remove', danger: true }))) return;
+      try { await api.delete(`/admin/network/links/${button.dataset.linkRemove}`); row.remove(); toast('Connection removed.', 'success'); } catch (err) { fail(err); }
+    }));
+    modal.root.querySelectorAll('[data-link-parent]').forEach((select) => select.addEventListener('change', async () => {
+      const row = select.closest('[data-link]');
+      try {
+        await api.patch(`/admin/network/links/${row.dataset.link}`, { parentDeviceId: Number(select.value) });
+        toast('Uplink updated.', 'success');
+      } catch (err) { fail(err); load(); }
+    }));
   });
 
   await load();

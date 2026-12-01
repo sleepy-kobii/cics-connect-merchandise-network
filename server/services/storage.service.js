@@ -23,8 +23,12 @@ const ALLOWED = {
   'image/webp': 'webp',
 };
 
-/** 5 MB. Product photos are not print masters, and this keeps uploads snappy. */
-export const MAX_BYTES = 5 * 1024 * 1024;
+/**
+ * 4.5 MB — the Vercel serverless function body limit. A larger application
+ * limit would only produce a platform 413 that the app cannot phrase, so the
+ * app validates against the same number the platform enforces.
+ */
+export const MAX_BYTES = 4.5 * 1024 * 1024;
 
 export function isStorageConfigured() {
   return Boolean(config.supabaseUrl && config.supabaseServiceKey);

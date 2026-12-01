@@ -452,7 +452,14 @@ export async function createOrganization(payload) {
 // ---------------------------------------------------------------------------
 // Users management
 // ---------------------------------------------------------------------------
-export async function listUsers({ q, role, orgCode, status, page = 1, limit = 20 }) {
+// Sortable columns (whitelist — never interpolated from the request directly).
+const USER_SORTS = {
+  name: 'u.first_name, u.last_name', email: 'u.email', role: 'u.role', status: 'u.status',
+  created: 'u.created_at', lastLogin: 'u.last_login_at', id: 'u.id',
+};
+
+export async function listUsers({ q, role, orgCode, status, page = 1, limit = 20, sort = 'id', dir = 'asc' }) {
+  const orderBy = `${USER_SORTS[sort] ?? USER_SORTS.id} ${String(dir).toLowerCase() === 'desc' ? 'DESC' : 'ASC'}`;
   const where = ['1=1'];
   const params = [];
   if (q) { where.push('(u.first_name LIKE ? ESCAPE \'\\\' OR u.last_name LIKE ? ESCAPE \'\\\' OR u.email LIKE ? ESCAPE \'\\\' OR u.user_code LIKE ? ESCAPE \'\\\')'); params.push(likeTerm(q), likeTerm(q), likeTerm(q), likeTerm(q)); }
@@ -465,9 +472,9 @@ export async function listUsers({ q, role, orgCode, status, page = 1, limit = 20
 
   const rows = await db().all(`
     SELECT u.id, u.user_code, u.student_id, u.first_name, u.last_name, u.email, u.role, u.status,
-           u.organization_id, o.code AS org_code, u.last_login_at
+           u.organization_id, o.code AS org_code, u.last_login_at, u.created_at, u.must_change_password
     FROM users u LEFT JOIN organizations o ON o.id = u.organization_id
-    WHERE ${clause} ORDER BY u.id LIMIT ? OFFSET ?
+    WHERE ${clause} ORDER BY ${orderBy} LIMIT ? OFFSET ?
   `, [...params, limit, (page - 1) * limit]);
 
   const stats = await db().get(`
@@ -494,6 +501,7 @@ export async function listUsers({ q, role, orgCode, status, page = 1, limit = 20
       id: r.id, userCode: r.user_code, studentId: r.student_id, firstName: r.first_name, lastName: r.last_name,
       fullName: `${r.first_name} ${r.last_name}`, email: r.email, role: r.role,
       organization: r.org_code, organizationId: r.organization_id, status: r.status, lastLoginAt: r.last_login_at,
+      createdAt: r.created_at, mustChangePassword: Boolean(Number(r.must_change_password ?? 0)),
     })),
     meta: { page, limit, total, totalPages: Math.max(1, Math.ceil(total / limit)) },
   };
@@ -574,7 +582,8 @@ export async function resetUserPassword(id, newPassword) {
   if (user.role === 'super_admin') throw ApiError.forbidden('Super administrator passwords are not reset this way.');
 
   const hash = bcrypt.hashSync(newPassword, 10);
-  await db().run('UPDATE users SET password_hash = ? WHERE id = ?', [hash, id]);
+  // The new password is temporary: the user must set their own at next sign-in.
+  await db().run('UPDATE users SET password_hash = ?, must_change_password = 1 WHERE id = ?', [hash, id]);
   // Clearing sessions is what makes this a recovery tool rather than a
   // courtesy: whoever held the old password loses access immediately.
   await db().run('DELETE FROM sessions WHERE user_id = ?', [id]);
@@ -607,8 +616,8 @@ export async function createUser(payload) {
     );
     const userCode = `USR-${String(Number(seq.n)).padStart(4, '0')}`;
     const info = await t.run(`
-      INSERT INTO users (user_code, student_id, first_name, last_name, email, password_hash, role, organization_id, status)
-      VALUES (?,?,?,?,?,?,?,?,?)
+      INSERT INTO users (user_code, student_id, first_name, last_name, email, password_hash, role, organization_id, status, must_change_password)
+      VALUES (?,?,?,?,?,?,?,?,?,1)
     `, [userCode, payload.studentId ?? null, payload.firstName, payload.lastName, payload.email, hash,
       payload.role, org?.id ?? null, payload.status ?? 'active']);
     return { id: Number(info.lastInsertRowid), userCode };

@@ -1,11 +1,12 @@
 import { chromium } from 'playwright';
-import { writeFileSync } from 'node:fs';
+import { writeFileSync, mkdirSync } from 'node:fs';
 const BASE = process.env.BASE_URL || 'http://localhost:3000';
 let pass = 0, fail = 0; const errs = [];
 const check = (n, c, d='') => { c ? (pass++, console.log(`  PASS  ${n}`)) : (fail++, console.log(`  FAIL  ${n} ${d}`)); };
 
 // small valid PNG + an oversized file + a text file for the negative cases
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
+mkdirSync('/tmp/uploadtest', { recursive: true });
 writeFileSync('/tmp/uploadtest/good.png', png);
 writeFileSync('/tmp/uploadtest/notes.txt', 'not an image');
 const big = Buffer.concat([png, Buffer.alloc(6 * 1024 * 1024)]);
@@ -38,7 +39,7 @@ check('text file rejected before upload', /not supported|Unsupported/i.test(awai
 // negative: oversized file
 await page.setInputFiles('.image-field input[type=file]', '/tmp/uploadtest/big.png');
 await page.waitForTimeout(600);
-check('oversized file rejected', /5 MB|too large/i.test(await page.locator('.image-field__note').textContent()));
+check('oversized file rejected', /4.5 MB|too large/i.test(await page.locator('.image-field__note').textContent()));
 
 // positive: valid PNG uploads, progress shows, preview appears
 await page.setInputFiles('.image-field input[type=file]', '/tmp/uploadtest/good.png');

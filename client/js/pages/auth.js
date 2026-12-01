@@ -248,8 +248,12 @@ export function loginPage({ outlet }) {
       toast(`Welcome back, ${result.user.firstName}!`, 'success');
 
       const next = new URLSearchParams(location.search).get('next');
-      if (next) navigate(next);
-      else navigate(['admin', 'super_admin'].includes(result.user.role) ? '/admin' : '/');
+      const home = ['admin', 'super_admin'].includes(result.user.role) ? '/admin' : '/';
+      // A temporary password (account created or reset by an administrator)
+      // must be replaced before anything else; the router enforces this too.
+      if (result.user.mustChangePassword) navigate(`/change-password?next=${encodeURIComponent(next || home)}`);
+      else if (next) navigate(next);
+      else navigate(home);
     } catch (err) {
       // A role mismatch is a clear, actionable message from the server (403
       // ROLE_MISMATCH): it names the right portal for the account.

@@ -19,10 +19,12 @@ const ADMIN_LINKS = [
   { href: '/admin/network/monitoring', superOnly: true, label: 'Network Monitoring', icon: 'activity', match: (p) => p === '/admin/network/monitoring' },
   { href: '/admin/network/devices', superOnly: true, label: 'Network Devices', icon: 'router', match: (p) => p.startsWith('/admin/network/devices') },
   { href: '/admin/network/ip-addresses', superOnly: true, label: 'IP Addresses', icon: 'globe', match: (p) => p.startsWith('/admin/network/ip-addresses') },
+  { href: '/admin/network/vlans', superOnly: true, label: 'VLANs', icon: 'network', match: (p) => p.startsWith('/admin/network/vlans') },
   { href: '/admin/network/topology', superOnly: true, label: 'Network Topology', icon: 'network', match: (p) => p.startsWith('/admin/network/topology') },
   { href: '/admin/network/incidents', superOnly: true, label: 'Network Incidents', icon: 'alert', match: (p) => p.startsWith('/admin/network/incidents'), badge: true },
   { href: '/admin/reports', label: 'Reports & Analytics', icon: 'chart', match: (p) => p.startsWith('/admin/reports') },
   { href: '/admin/users', label: 'Users', icon: 'users', match: (p) => p.startsWith('/admin/users'), superOnly: true },
+  { href: '/admin/activity', label: 'Activity log', icon: 'clock', match: (p) => p.startsWith('/admin/activity'), superOnly: true },
   { href: '/admin/settings', label: 'Settings', icon: 'settings', match: (p) => p.startsWith('/admin/settings') },
 ];
 
@@ -121,9 +123,17 @@ export async function adminLayout(contentMarkup, activeTitle = '') {
           </a>`).join('')}
       </nav>
       <div class="sidebar__foot">
-        <a class="sidebar__link" href="/" data-link title="Open the storefront (catalog, cart, my orders)">
+        <a class="sidebar__link" href="/catalog" data-link title="Open the storefront (catalog and cart)">
           ${iconSvg('store', 'sidebar__icon')}
           <span>Storefront</span>
+        </a>
+        <a class="sidebar__link" href="/orders" data-link title="Orders placed by this account">
+          ${iconSvg('receipt', 'sidebar__icon')}
+          <span>My Orders</span>
+        </a>
+        <a class="sidebar__link" href="/account" data-link title="Profile and password">
+          ${iconSvg('users', 'sidebar__icon')}
+          <span>Account</span>
         </a>
         <div class="sidebar__user">
           <span class="avatar">${esc(initials(user?.fullName))}</span>

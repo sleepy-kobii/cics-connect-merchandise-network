@@ -4,9 +4,11 @@ import {
   confirmDialog, debounce,
 } from '../../dom.js';
 import { adminLayout, wireLayoutEvents } from '../../layouts.js';
+import { fetchDevices } from '../../components/network-options.js';
 
 const SEVERITY_BADGE = { critical: 'badge--red', high: 'badge--amber', medium: 'badge--blue', low: 'badge--gray' };
 const STATUS_BADGE = { open: 'badge--red', acknowledged: 'badge--amber', resolved: 'badge--green' };
+const EVENT_LABEL = { created: 'Reported', acknowledged: 'Acknowledged', resolved: 'Resolved', note: 'Note', assignee_changed: 'Reassigned' };
 
 export async function adminIncidentsPage({ outlet }) {
   const state = { q: '', severity: '', status: '', page: 1 };
@@ -115,12 +117,11 @@ export async function adminIncidentsPage({ outlet }) {
           <td><span class="badge ${STATUS_BADGE[incident.status]}">${esc(incident.status)}</span></td>
           <td class="tiny muted nowrap">${fmtRelative(incident.createdAt)}</td>
           <td><div class="table__actions">
+            <button class="btn btn--ghost btn--xs" data-detail="${incident.id}">${iconSvg('eye')} Timeline</button>
             ${incident.status === 'open'
               ? `<button class="btn btn--primary btn--xs" data-act="acknowledged" data-id="${incident.id}">Acknowledge</button>` : ''}
             ${incident.status === 'acknowledged'
               ? `<button class="btn btn--primary btn--xs" data-act="resolved" data-id="${incident.id}">Resolve</button>` : ''}
-            ${incident.status === 'resolved'
-              ? `<span class="tiny muted">${fmtDate(incident.resolvedAt)}</span>` : ''}
           </div></td>
         </tr>`).join('')}</tbody>
       </table>`;
@@ -133,25 +134,12 @@ export async function adminIncidentsPage({ outlet }) {
           <button class="pagination__page" data-page="${meta.page + 1}" ${meta.page === meta.totalPages ? 'disabled' : ''}>›</button>
         </div></div>` : `<div class="pagination"><span>${meta.total} incidents</span></div>`;
 
+      tableEl.querySelectorAll('[data-detail]').forEach((button) => button.addEventListener('click', () => openTimeline(button.dataset.detail)));
       tableEl.querySelectorAll('[data-act]').forEach((button) => {
-        button.addEventListener('click', async () => {
-          const action = button.dataset.act;
-          const ok = await confirmDialog({
-            title: action === 'acknowledged' ? 'Acknowledge incident?' : 'Resolve incident?',
-            message: action === 'acknowledged'
-              ? 'The incident will be assigned to you and marked acknowledged.'
-              : 'Mark this incident as fully resolved.',
-            confirmLabel: action === 'acknowledged' ? 'Acknowledge' : 'Resolve',
-          });
-          if (!ok) return;
-          try {
-            await api.patch(`/admin/incidents/${button.dataset.id}/status`, { status: action });
-            toast(`Incident ${action}.`, 'success');
-            load();
-          } catch (err) {
-            toast(err.message, 'error');
-          }
-        });
+        button.addEventListener('click', () => openTransition(
+          data.items.find((x) => x.id === Number(button.dataset.id)),
+          button.dataset.act,
+        ));
       });
     } catch (err) {
       tableEl.innerHTML = errorBlock(err.message);
@@ -168,7 +156,7 @@ export async function adminIncidentsPage({ outlet }) {
     state.status = event.target.value; state.page = 1; load();
   });
   outlet.querySelector('#export-incidents').addEventListener('click', () => {
-    api.download('/admin/reports/export?report=network', 'cics-incidents.csv');
+    api.download('/admin/reports/export?report=incidents', 'cics-incidents.csv');
   });
 
   pagEl.addEventListener('click', (event) => {
@@ -230,6 +218,86 @@ export async function adminIncidentsPage({ outlet }) {
       }
     });
   });
+
+  /**
+   * Acknowledge / resolve. Acknowledging can name a technician (defaults to
+   * the acting admin); resolving can record resolution notes. Both are written
+   * to the incident timeline.
+   */
+  async function openTransition(incident, action) {
+    const admins = await fetchDevices().then(() => api.get('/admin/users?role=admin&limit=100').catch(() => ({ data: [] })));
+    const adminList = Array.isArray(admins) ? admins : admins?.data ?? [];
+    const modal = openModal({
+      title: action === 'acknowledged' ? `Acknowledge ${incident.code}` : `Resolve ${incident.code}`,
+      subtitle: incident.title,
+      body: `<form id="incident-transition-form">
+        ${action === 'acknowledged' ? `<div class="field"><label class="field__label">Technician</label>
+          <select class="select" id="it-assignee">
+            <option value="">Assign to me</option>
+            ${adminList.map((u) => `<option value="${u.id}">${esc(u.fullName ?? `${u.firstName} ${u.lastName}`)} (${esc(u.email)})</option>`).join('')}
+          </select>
+          <span class="field__hint">Defaults to you. Choosing another administrator reassigns the incident.</span></div>`
+        : `<div class="field"><label class="field__label">Resolution notes</label>
+          <textarea class="textarea" id="it-notes" rows="4" placeholder="What was wrong, what was done, what to watch.">${esc(incident.resolutionNotes ?? '')}</textarea>
+          <span class="field__hint">Optional. Stored on the incident and shown in its timeline.</span></div>`}
+        <div id="it-alert"></div>
+      </form>`,
+      footer: `<button class="btn btn--ghost" data-act="cancel">Cancel</button>
+               <button class="btn btn--primary" data-act="confirm">${action === 'acknowledged' ? 'Acknowledge' : 'Resolve incident'}</button>`,
+    });
+    modal.root.querySelector('[data-act="cancel"]').addEventListener('click', modal.close);
+    modal.root.querySelector('[data-act="confirm"]').addEventListener('click', async (event) => {
+      const button = event.currentTarget;
+      button.disabled = true;
+      try {
+        const payload = { status: action };
+        const assignee = modal.root.querySelector('#it-assignee')?.value;
+        if (assignee) payload.assigneeId = Number(assignee);
+        const notes = modal.root.querySelector('#it-notes')?.value.trim();
+        if (notes) payload.notes = notes;
+        await api.patch(`/admin/incidents/${incident.id}/status`, payload);
+        toast(`Incident ${action}.`, 'success');
+        modal.close();
+        load();
+      } catch (err) {
+        modal.root.querySelector('#it-alert').innerHTML = `<div class="alert alert--error">${iconSvg('alert')}<span>${esc(err.message)}</span></div>`;
+        button.disabled = false;
+      }
+    });
+  }
+
+  /** Incident detail with its full timeline (created → acknowledged → resolved, notes, reassignments). */
+  async function openTimeline(id) {
+    let detail;
+    try { detail = await api.get(`/admin/incidents/${id}`); } catch (err) { toast(err.message, 'error'); return; }
+    const modal = openModal({
+      title: `${detail.code} · ${detail.title}`,
+      subtitle: `${detail.severity} severity · ${detail.status}${detail.assignee ? ` · ${detail.assignee}` : ' · unassigned'}`,
+      wide: true,
+      body: `<div class="incident-detail">
+        <div class="info-grid">
+          <div class="info-row"><span class="info-row__label">Device</span><span class="info-row__value">${esc(detail.device ?? '—')}</span></div>
+          <div class="info-row"><span class="info-row__label">Location</span><span class="info-row__value">${esc(detail.location || '—')}</span></div>
+          <div class="info-row"><span class="info-row__label">Reported</span><span class="info-row__value">${fmtDate(detail.createdAt, { withTime: true })}</span></div>
+          <div class="info-row"><span class="info-row__label">Acknowledged</span><span class="info-row__value">${detail.acknowledgedAt ? fmtDate(detail.acknowledgedAt, { withTime: true }) : '—'}</span></div>
+          <div class="info-row"><span class="info-row__label">Resolved</span><span class="info-row__value">${detail.resolvedAt ? fmtDate(detail.resolvedAt, { withTime: true }) : '—'}</span></div>
+        </div>
+        ${detail.description ? `<p class="tiny" style="margin-top:8px">${esc(detail.description)}</p>` : ''}
+        ${detail.resolutionNotes ? `<div class="alert alert--success" style="margin-top:10px">${iconSvg('checkCircle')}<span><strong>Resolution notes.</strong> ${esc(detail.resolutionNotes)}</span></div>` : ''}
+        <h4 class="card__title" style="margin-top:16px">Timeline</h4>
+        <div class="timeline timeline--compact">
+          ${(detail.events ?? []).map((e) => `<div class="timeline__item is-done">
+            <span class="timeline__dot">${iconSvg('check')}</span>
+            <div class="timeline__title">${esc(EVENT_LABEL[e.type] ?? e.type)}${e.actor ? ` <span class="tiny muted">· ${esc(e.actor)}</span>` : ''}</div>
+            ${e.note ? `<div class="timeline__meta">${esc(e.note)}</div>` : ''}
+            <div class="timeline__meta">${fmtDate(e.at, { withTime: true })}</div>
+          </div>`).join('') || '<div class="tiny muted">No events recorded.</div>'}
+        </div>
+      </div>`,
+      footer: `<button class="btn btn--ghost" data-act="close">Close</button>`,
+    });
+    modal.root.querySelector('[data-act="close"]').addEventListener('click', modal.close);
+  }
 
   load();
 }
