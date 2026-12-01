@@ -483,6 +483,12 @@ const incCsv = await api('/api/admin/reports/export?report=incidents', { token: 
 check('incidents export is a CSV of incident rows with resolution notes', incCsv.status === 200 && incCsv.text.startsWith('"Code"') && incCsv.text.includes('Power cable reseated'), incCsv.text.slice(0, 80));
 check('students cannot export devices (403)', (await api('/api/admin/reports/export?report=devices', { token: studentToken })).status === 403);
 check('org-scoped admins cannot export incidents (403)', (await api('/api/admin/reports/export?report=incidents', { token: scopedAdminToken })).status === 403);
+// Incident endpoints (and therefore the incident_events timeline behind them) are super-admin only.
+check('students cannot list incidents (403)', (await api('/api/admin/incidents', { token: studentToken })).status === 403);
+check('org-scoped admins cannot list incidents (403)', (await api('/api/admin/incidents', { token: scopedAdminToken })).status === 403);
+check('org-scoped admins cannot read an incident timeline (403)', (await api('/api/admin/incidents/1', { token: scopedAdminToken })).status === 403);
+check('org-scoped admins cannot create incidents (403)', (await api('/api/admin/incidents', { method: 'POST', token: scopedAdminToken, body: { title: 'Nope', severity: 'low' } })).status === 403);
+check('students cannot acknowledge incidents (403)', (await api('/api/admin/incidents/1/status', { method: 'PATCH', token: studentToken, body: { status: 'acknowledged' } })).status === 403);
 
 /* -------------------------------------------------------------------------- */
 section('7. User management: temporary passwords, forced change, sorting, created date');

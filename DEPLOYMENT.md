@@ -105,10 +105,11 @@ npm install
 ### 2b. Create the schema
 
 ```powershell
-npm run db:migrate
+npm run db:migrate -- --check   # READ-ONLY: prints what would change, applies nothing
+npm run db:migrate                # apply (idempotent; the same DDL a cold start applies)
 ```
 
-Expected output: `Done. 20 tables present:` followed by the table list.
+`--check` opens a read-only connection (SQLite `readonly` / PostgreSQL `default_transaction_read_only = on`) and never initialises the application database. Expected output of the apply run: `Done. 21 tables present:` followed by the table list. `incident_events` is created with Row Level Security enabled and anon/authenticated privileges revoked (declared in `schema.postgres.sql`).
 
 ### 2c. Verify
 
@@ -116,7 +117,9 @@ Expected output: `Done. 20 tables present:` followed by the table list.
 npm run db:check
 ```
 
-Expected: `Connection : ok (postgres, …)`, 20 tables, `Foreign keys: 25`, and
+`db:check` starts the application's database layer first (so it applies any pending additive migration exactly like a cold start would); use `db:migrate -- --check` when you need a plan without touching the database.
+
+Expected: `Connection : ok (postgres, …)`, 21 tables, `Foreign keys: 25`, and
 `Super admins: 0` — a brand-new deployment starts with **no users, no products,
 no orders and no notifications**. That is correct; the first account is created
 in the next step.
@@ -380,6 +383,44 @@ deployment.
 
 ---
 
+### 4e. How the schema is managed at runtime — read before any schema change
+
+The application owns its schema and applies it **on every cold start**: `initDatabase()` →
+`ensureSchema('postgres')` executes `database/schema.postgres.sql` (everything is `IF NOT EXISTS`)
+and then the additive column migrations (`ADD COLUMN IF NOT EXISTS`, listed in
+`server/db/migrations.js`), both under `pg_advisory_lock(918273645)` so concurrent instances
+cannot race through DDL. Every entry point that calls `initDatabase()` can therefore change the
+database:
+
+| Path | When it runs | Applies schema? |
+|---|---|---|
+| `api/index.js` (Vercel handler) | first request handled by each new lambda instance | **Yes** — this is how a deployment migrates |
+| `server/index.js` (local) | process start | Yes (SQLite) |
+| `database/migrate.js` (apply) | operator runs `npm run db:migrate` | Yes (same statements, same lock) |
+| `database/check.js`, `database/seed.js`, `database/create-admin.js` | operator runs them | Yes (they start the database layer) |
+| `database/migrate.js --check` | operator runs `npm run db:migrate -- --check` | **No — read-only connection** |
+
+**When a Vercel deployment modifies Supabase:** not at build time. The first request served by an
+instance of the *new* build runs the DDL above. Instances of the previous build never issue the new
+statements. Because every statement is additive and idempotent, the old and new builds coexist
+safely during the rollout and the previous build keeps working with the new columns present.
+
+**Controlled process for a production schema change** (full checklist: `PRODUCTION-MIGRATION-PLAN.md`):
+1. approve the exact DDL (`npm run db:migrate -- --check` against the production `DATABASE_URL`
+   prints it without writing);
+2. take a Supabase backup (**Database → Backups**, or `pg_dump` as in §9);
+3. optionally pre-apply with `npm run db:migrate` during a low-traffic window so the deployment
+   itself does not run DDL;
+4. deploy; 5. re-run `--check` (expect `0 table(s) missing, 0 column(s) pending, RLS: enabled`)
+   and `/api/health`; 6. create/fix application data by hand (pickup locations, placeholder
+   records); 7. live smoke pass. Rollback is §9.
+
+**Row Level Security.** Enable RLS on every public table in the Supabase dashboard; the schema file
+declares it for `incident_events` (no policies → default deny for `anon`/`authenticated`, plus an
+explicit guarded `REVOKE ALL`). The application connects as the table owner, which RLS does not
+restrict, so enabling RLS never affects the application. `tests/rls.test.js` proves both layers on a
+local PostgreSQL scratch database.
+
 ## 5. Post-deployment verification
 
 Replace `YOUR-APP` with your deployment host.
@@ -632,3 +673,26 @@ pg_dump "$env:DATABASE_URL" --no-owner --no-privileges -f "backup-$(Get-Date -Fo
 ```
 
 Restore with `psql "$env:DATABASE_URL" -f backup-YYYYMMDD-HHMM.sql`.
+
+Schema additions are additive, so redeploying the previous build is a complete application
+rollback. Only if the database must be returned to its previous shape as well (this discards data
+written by the newer build — pickup schedule, incident timeline, must-change flags):
+
+```sql
+ALTER TABLE users              DROP COLUMN IF EXISTS must_change_password;
+ALTER TABLE product_variants   DROP COLUMN IF EXISTS option_type;
+ALTER TABLE product_variants   DROP COLUMN IF EXISTS option_value;
+ALTER TABLE pickup_locations   DROP COLUMN IF EXISTS instructions;
+ALTER TABLE pickup_locations   DROP COLUMN IF EXISTS time_slots;
+ALTER TABLE pickup_locations   DROP COLUMN IF EXISTS lead_days;
+ALTER TABLE pickup_locations   DROP COLUMN IF EXISTS max_advance_days;
+ALTER TABLE pickup_locations   DROP COLUMN IF EXISTS slot_capacity;
+ALTER TABLE orders             DROP COLUMN IF EXISTS pickup_date;
+ALTER TABLE orders             DROP COLUMN IF EXISTS pickup_time_slot;
+ALTER TABLE network_incidents  DROP COLUMN IF EXISTS resolution_notes;
+ALTER TABLE network_links      DROP COLUMN IF EXISTS source;
+DROP TABLE IF EXISTS incident_events;
+```
+
+`npm run db:migrate -- --check` (read-only) prints the exact statements and their rollback for
+whatever is pending on the target.

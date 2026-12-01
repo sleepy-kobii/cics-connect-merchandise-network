@@ -12,6 +12,8 @@ Four layers. Everything runs against a **live server**; the browser suites read
 | `setup.test.js` | 52 checks for first-run setup against a scratch PostgreSQL database it creates and drops | ~3 s | 52 passed |
 | `migration.test.js` | 22 dialect, constraint, and transaction checks against the configured server | ~2 s | 22 passed |
 | `postgres.test.js` | 19 race checks (concurrent checkouts, stock) against a scratch PostgreSQL database | ~2 s | 19 passed (needs PostgreSQL) |
+| `migrate-check.test.js` | `db:migrate -- --check` is read-only and reports a correct plan: fixtures that are `main`'s schema verbatim, fingerprints before/after, driver-level write rejection, apply still works | ~6 s | 43 passed (24 SQLite; 19 PostgreSQL when a local server is reachable) |
+| `rls.test.js` | Row Level Security on `incident_events`: anon/authenticated cannot read/insert/update/delete, privileges revoked, application path still works | ~5 s | 21 passed (needs a local PostgreSQL; skips otherwise) |
 | `browser/` | Playwright suites — every screen, real user journeys, and per-feature regressions | 1–3 min | see below |
 
 ## Running
@@ -23,6 +25,8 @@ npm start
 # Terminal 2
 npm test                 # backend API
 npm run test:regression  # every corrected audit finding (reseed first)
+npm run test:migrate-check  # db:migrate -- --check is read-only (SQLite always, PostgreSQL if local)
+npm run test:rls            # incident_events Row Level Security (local PostgreSQL only)
 npm run test:management  # management and organization regressions
 npm run test:storage     # Storage contract without a real Supabase project
 npm run test:setup       # needs PostgreSQL

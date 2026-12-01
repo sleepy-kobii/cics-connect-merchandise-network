@@ -9,6 +9,16 @@
 > 5 MB — a 5 MB file now yields 413), and accounts created or reset by a superadmin
 > are issued a temporary password that must be changed at first login
 > (`users.must_change_password`, section 5).
+>
+> **Second addendum — follow-up commit after independent review (same branch, still not deployed).**
+> Two findings were corrected and re-verified locally: (1) `npm run db:migrate -- --check` is now
+> genuinely read-only (it used to start the database layer, which applies the schema like a cold
+> start; `tests/migrate-check.test.js` proves identical fingerprints before/after on SQLite and
+> PostgreSQL); (2) the new `incident_events` table is created with Row Level Security enabled and
+> anon/authenticated privileges revoked, both declared in `schema.postgres.sql` and proven by
+> `tests/rls.test.js`. The exact production procedure — startup paths, cold-start behaviour, backup,
+> read-only preview, sequence and rollback — is `PRODUCTION-MIGRATION-PLAN.md`. Nothing has been run
+> against production.
 
 Follow-up to `DELIVERY-REPORT.md`. This round did two things: verified the
 remaining gaps, and fixed the three defects that verification exposed.

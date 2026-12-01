@@ -273,7 +273,7 @@ npm run db:migrate
 npm run db:check
 ```
 
-`db:migrate` applies the idempotent PostgreSQL schema. `db:check` performs read-only connectivity, table, foreign-key, and Superadmin checks. `db:migrate:sqlite-to-pg` is a guarded one-way data migration and should only target a disposable or explicitly approved PostgreSQL database.
+`db:migrate` applies the idempotent PostgreSQL schema — the same DDL every server cold start applies (`initDatabase()` → `ensureSchema`). `db:migrate -- --check` is **read-only**: it opens a read-only connection (SQLite `readonly` handle / PostgreSQL `default_transaction_read_only`), never initialises the application database, and prints the missing tables, pending columns, exact DDL, rollback statements and the Row Level Security state of `incident_events`. `db:check` is **not** read-only — it starts the database layer (thereby applying any pending additive migration, like a cold start) and then reports connectivity, tables, foreign keys and the Superadmin count. `db:migrate:sqlite-to-pg` is a guarded one-way data migration and should only target a disposable or explicitly approved PostgreSQL database.
 
 ## 19. Superadmin setup
 
@@ -343,11 +343,12 @@ The current deployment configuration is `vercel.json`:
 Deployment outline:
 
 1. Create a Supabase PostgreSQL database and Storage bucket.
-2. Run `npm run db:migrate` against the approved PostgreSQL target.
+2. Preview the schema plan with `npm run db:migrate -- --check` (read-only), take a Supabase backup, then run `npm run db:migrate` against the approved PostgreSQL target — or let the deployment's first request apply it (see `PRODUCTION-MIGRATION-PLAN.md`).
 3. Optionally run `npm run seed:catalog` only when catalog seeding is explicitly intended.
 4. Configure Vercel environment variables without committing them.
 5. Deploy through the normal Vercel project workflow.
 6. Verify `/api/health`, static assets, login, role permissions, catalog, and Storage uploads.
+7. Confirm Row Level Security is enabled on every public table in the Supabase dashboard (`incident_events` has RLS and the anon/authenticated privilege revokes declared in `schema.postgres.sql`).
 
 No production deployment is performed by this repository’s scripts.
 

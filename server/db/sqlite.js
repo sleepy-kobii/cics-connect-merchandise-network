@@ -65,6 +65,26 @@ function makeHandle(db) {
   };
 }
 
+/**
+ * Read-only connection for inspections that must never change the database
+ * (`npm run db:migrate -- --check`). Unlike `open()` it executes no schema and
+ * no pragmas, does not register the shared instance, and opens SQLite in
+ * readonly mode, so the driver itself rejects every write (SQLITE_READONLY)
+ * even if a caller has a bug. The file must already exist.
+ */
+export function openSqliteReadonly(dbPath) {
+  const db = new Database(dbPath, { readonly: true, fileMustExist: true });
+  const handle = makeHandle(db);
+  return {
+    driver: 'sqlite',
+    all: handle.all,
+    get: handle.get,
+    /** Present only to prove the guarantee in tests; it always throws. */
+    run: handle.run,
+    close() { db.close(); },
+  };
+}
+
 export function createSqliteAdapter(dbPath) {
   const db = open(dbPath);
   const handle = makeHandle(db);

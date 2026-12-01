@@ -1,6 +1,6 @@
 # CICS Connect — Final Implementation Report
 
-**Date:** 1 December 2026 · **Branch:** `feature/final-production-fixes` · **Base:** `main` @ `4e5d62f` · **Head:** see `git log` (9 implementation commits + docs)
+**Date:** 1 December 2026 · **Branch:** `feature/final-production-fixes` · **Base:** `main` @ `4e5d62f` · **Head:** see `git log` (9 implementation commits + docs + 1 follow-up commit after independent review)
 
 This report closes the audit (`CICS-Connect-AUDIT-REPORT.md`, 16 phases, blockers B1–B7). Every
 approved finding was implemented on the development branch, covered by regression tests, and
@@ -43,7 +43,7 @@ database were **not touched** by this work.
 
 | Area | Implemented |
 |---|---|
-| **Schema (decision 3)** | Additive, idempotent, reversible migrations: `users.must_change_password`, `product_variants.option_type / option_value`, `pickup_locations.instructions / time_slots / lead_days / max_advance_days / slot_capacity`, `orders.pickup_date / pickup_time_slot`, `network_incidents.resolution_notes`, `network_links.source`; new table `incident_events`. `npm run db:migrate -- --check` reports the plan without applying it. |
+| **Schema (decision 3)** | Additive, idempotent, reversible migrations: `users.must_change_password`, `product_variants.option_type / option_value`, `pickup_locations.instructions / time_slots / lead_days / max_advance_days / slot_capacity`, `orders.pickup_date / pickup_time_slot`, `network_incidents.resolution_notes`, `network_links.source`; new table `incident_events`. `npm run db:migrate -- --check` reports the plan (missing tables, pending columns, exact DDL, RLS status, rollback) over a **read-only connection** — it never initialises the application database (made genuinely read-only in the follow-up commit, §4.5). `incident_events` is created with **Row Level Security enabled and anon/authenticated privileges revoked** (declared in `schema.postgres.sql`). |
 | **Labels (decision 4)** | UI shows **Available / Not Available / Pending / Ready for Pickup / Collected**; stored values unchanged; `helpers.js` (server) and `client/js/labels.js` mirror each other. |
 | **Network (decision 5)** | VLAN preservation (B3); audit logs (B4); organisation filter on the dashboard fixed; CSV exports for devices and incidents export their own rows (were: the summary report); VLAN registry CRUD (409 on duplicate/in-use delete, 422 on out-of-range); topology links CRUD with one-uplink-per-device, self-link and loop detection, "Manage connections" editor, clickable nodes; incidents: timeline, technician assignment, resolution notes, detail endpoint, edit while open, alert-sourced creation; monitoring derives metric warnings from stored samples, shows latency, labels packet loss as *not measured*, filters alerts, raises an incident from an alert (always confirmed); IP addresses: reserve / assign / release / move / MAC / note with one address per device; diagnostics labelled *simulated*. |
 | **Uploads (decision 8)** | Limit aligned with the Vercel body limit → **4.5 MB** in server validation, client validation and error copy; `GET /api/admin/product-images/limits` publishes `{ maxBytes, formats, configured }`; the field disables itself with the reason when storage is unconfigured. |
@@ -63,6 +63,8 @@ database were **not touched** by this work.
 * 12 additive columns and 1 new table (`incident_events`) — see §2.2. All statements are `IF NOT EXISTS` or guarded by an information-schema check; both dialects verified (`tests/migration.test.js` 22/22, `tests/setup.test.js` 52/52).
 * `must_change_password` is `BOOLEAN` on PostgreSQL and `INTEGER` on SQLite; writes use the `TRUE/FALSE` literals that both engines accept (a PG-only 42804 found by the PostgreSQL run was fixed in `f5a4c73`).
 * No table was dropped, renamed or duplicated; `schema.sql` / `schema.postgres.sql` updated to match for fresh installs.
+* `schema.postgres.sql` declares **Row Level Security for `incident_events`**: `ENABLE ROW LEVEL SECURITY` (no policies → default deny for every non-owner role; not `FORCE`d, so the owner-role application keeps working) plus a guarded `REVOKE ALL … FROM anon, authenticated` (Supabase grants those roles privileges on new public tables by default; the guard keeps plain PostgreSQL working). The other 20 tables have RLS enabled in the Supabase dashboard only — see §6.
+* `npm run db:migrate -- --check` is **read-only** (follow-up commit): it opens its own connection — SQLite `readonly` file handle / PostgreSQL session with `default_transaction_read_only = on` — and never calls `initDatabase()`. It reports missing tables with their `CREATE TABLE` text, pending columns with the exact `ALTER TABLE` for the dialect, rollback statements, and the RLS/privilege state of `incident_events`.
 
 ### 3.2 Backend (`server/`, `api/`)
 * `services/activity.service.js` (new) — audit trail writer/reader.
@@ -73,6 +75,8 @@ database were **not touched** by this work.
 * `services/storage.service.js` — 4.5 MB limit, `describeLimits()`.
 * `routes/admin.routes.js` — devices/incidents/links/VLANs/IP-addresses CRUD, `GET /activity-logs`, `GET /product-images/limits`, users `sort`/`dir`, pickup-locations admin; `logActivity` hooks.
 * `routes/auth.routes.js` — `expectedRole` → 403 `ROLE_MISMATCH`.
+* `db/sqlite.js` / `db/postgres.js` — `openSqliteReadonly()` / `openPostgresReadonly()` (follow-up commit): read-only inspection connections that bypass the shared pool/instance and apply nothing; the driver/server rejects any write.
+* `database/migrate.js` — `--check` rewritten to use those connections (follow-up commit). Before that it called `initDatabase()`, which applies the schema and the column migrations exactly like a cold start, so a "check" against production would have migrated it.
 
 ### 3.3 Frontend (`client/`)
 * New pages: `pages/change-password.js`, `pages/admin/vlans.js`, `pages/admin/activity.js`; new component `components/network-options.js` (VLAN/device selects from the registry); `components/product-card.js` (shared card + recommended-section rendering).
@@ -84,6 +88,7 @@ database were **not touched** by this work.
 * Super-admin-only routes (`superOnly`) for VLANs, links, users, organisations, activity log; students receive 403 on all exports (regression-tested).
 * Temporary passwords are generated client-side (12+ chars, mixed classes), shown once, never logged; the activity log records *that* a password was set/reset, never the value.
 * Upload policy: magic-byte check, 4.5 MB cap, UUID object names, `x-upsert: false`.
+* Database-layer defence for the incident timeline (follow-up commit): Row Level Security on `incident_events` (default deny) **and** explicit revocation of anon/authenticated privileges, proven by `tests/rls.test.js` on PostgreSQL 17: as `anon`/`authenticated` with Supabase-like grants, SELECT returns 0 rows, INSERT fails with 42501, UPDATE/DELETE affect 0 rows; after the schema's REVOKE even SELECT is denied; the application's service layer (owner role) still writes and reads the timeline. All `/api/admin/incidents*` routes are `superOnly` (students and org admins → 403, regression-tested).
 
 ---
 
@@ -96,21 +101,24 @@ All results below are from the **final commit** (`f5a4c73`), run locally in the 
 | Suite | Result | Verdict |
 |---|---|---|
 | `tests/api.test.js` | 125 passed, 0 failed | **PASS** |
-| `tests/regression.test.js` (sections 1–8, every corrected finding) | 183 passed, 0 failed | **PASS** |
+| `tests/regression.test.js` (sections 1–8, every corrected finding) | 188 passed, 0 failed (183 + 5 incident-endpoint 403 checks added in the follow-up commit) | **PASS** |
 | `tests/management.test.js` | 17 passed, 0 failed | **PASS** |
 | `tests/migration.test.js` | 22 passed, 0 failed | **PASS** |
 | `tests/storage.test.js` (object-API stub) | 3 passed, 0 failed | **PASS** |
+| `tests/migrate-check.test.js` — SQLite part (follow-up commit) | 24 passed, 0 failed | **PASS** |
 
 ### 4.2 API / integration suites — PostgreSQL 17 (scratch DB `cics_test`, server `:3102`)
 
 | Suite | Result | Verdict |
 |---|---|---|
 | `tests/postgres.test.js` (concurrent checkout / stock races) | 19 passed, 0 failed | **PASS** |
-| `tests/regression.test.js` | 183 passed, 0 failed | **PASS** |
+| `tests/regression.test.js` | 188 passed, 0 failed | **PASS** |
 | `tests/management.test.js` | 17 passed, 0 failed | **PASS** |
 | `tests/api.test.js` | 125 passed, 0 failed | **PASS** |
 | `tests/migration.test.js` | 22 passed, 0 failed | **PASS** |
 | `tests/setup.test.js` (first-run setup) | 52 passed, 0 failed | **PASS** |
+| `tests/rls.test.js` — Row Level Security on `incident_events` (follow-up commit) | 21 passed, 0 failed | **PASS** |
+| `tests/migrate-check.test.js` — PostgreSQL part (own scratch DB, follow-up commit) | 19 passed, 0 failed | **PASS** |
 
 ### 4.3 Browser suites — Playwright + Chromium, all 24 on the final commit (SQLite, fresh seed; re-seed before `selection-workflow`)
 
@@ -138,7 +146,7 @@ All results below are from the **final commit** (`f5a4c73`), run locally in the 
 | `ui.test.mjs` (8 student + 16 admin pages incl. VLANs and Activity log; console errors, failed requests, error alerts, mobile overflow) | 0 problems | **PASS** |
 | `ux-sweep.mjs` | 10 / 0 | **PASS** |
 
-**Totals:** API/integration — SQLite 350/350; PostgreSQL 418/418 (incl. the PG-only `postgres` and `setup` suites); `storage` 3/3 is dialect-independent. Browser — 459 checks passed, 0 failed, 6 blocked (one suite), 1 suite not applicable.
+**Totals (follow-up commit):** API/integration — SQLite 379/379 (350 + 5 new 403 checks + 24 `migrate-check` SQLite checks); PostgreSQL 463/463 (418 + 5 + 19 `migrate-check` PostgreSQL checks + 21 `rls` checks); `storage` 3/3 is dialect-independent. Browser — 459 checks passed, 0 failed, 6 blocked (one suite), 1 suite not applicable.
 
 ### 4.4 What the browser run caught (and was fixed)
 Three defects surfaced only in the browser suites and were fixed before this report:
@@ -147,6 +155,13 @@ Three defects surfaced only in the browser suites and were fixed before this rep
 3. **PostgreSQL 42804** on user creation/reset (boolean column, integer literal) (`f5a4c73`).
 
 Three suites were stale relative to approved behaviour and were updated (not the app): staff logins must select the Superadmin portal (403 `ROLE_MISMATCH` is the intended result of not doing so); product creation fills one option row (variant model); `qa-upload` reads the storage capability and reports **BLOCKED** instead of failing.
+
+### 4.5 Follow-up commit after independent review (two findings, both fixed and re-verified)
+
+1. **`db:migrate -- --check` was not read-only.** It called `initDatabase()` — which applies the schema and the 12 additive columns on every start — and only then printed "0 pending". Against production that "check" would have migrated the database. Fixed: `--check` now opens a dedicated read-only connection (SQLite `readonly`, PostgreSQL `default_transaction_read_only = on`), never initialises the application database, and reports missing tables, pending columns, exact DDL, rollback and the RLS state. **Proof** (`tests/migrate-check.test.js`, 43 checks, run against fixtures that are `main`'s schema verbatim): full database fingerprints (tables, columns, indexes, RLS flags, grants, row counts, SQLite `schema_version`) are identical before and after the check on **both** dialects; the read-only connection rejects `CREATE TABLE`, `INSERT` and `ALTER TABLE` at the driver/server level; a missing file is reported, never created; apply mode still migrates, after which the check reports nothing pending.
+2. **`incident_events` would have been created without Row Level Security.** Production's other tables have RLS enabled in the Supabase dashboard; the schema file did not declare it, so the new table (incident notes, actor ids) would have been readable through Supabase's data API with the public anon key. Fixed in `schema.postgres.sql`: `ENABLE ROW LEVEL SECURITY`, no policies (default deny — the application authenticates with its own `sessions` table, authorises in Express middleware, and connects as the owner), **plus** an explicit guarded `REVOKE ALL … FROM anon, authenticated` because RLS alone is not relied upon. **Proof** (`tests/rls.test.js`, 21 checks, PostgreSQL 17 scratch DB): with Supabase-like grants, `anon` and `authenticated` can neither read (0 rows), insert (42501), update nor delete (0 rows); after the schema's REVOKE they hold no privileges and even `SELECT` is denied; the application's service layer (`updateIncidentStatus`, `getIncident`, `createIncident`) still writes and reads the timeline. HTTP-level: all `/api/admin/incidents*` routes are `superOnly`; 5 new regression checks confirm students and org admins receive 403 (188/188 on both dialects).
+
+**Re-run after the follow-up commit (actual results):** SQLite — api 125, regression 188, management 17, migration 22, storage 3, migrate-check (SQLite part) 24. PostgreSQL — regression 188, api 125, management 17, migration 22, postgres 19, setup 52, rls 21, migrate-check (PG part) 19. Browser on the PostgreSQL-backed server — `ui.test` clean (24 pages, no console errors / failed requests / error alerts), `interaction.test` 36/36 including acknowledge + report incident, which write to `incident_events` over HTTP.
 
 ---
 
@@ -165,15 +180,13 @@ Three suites were stale relative to approved behaviour and were updated (not the
 | Product `"1"` | Placeholder product | Edit or archive in **Merchandise**; ensure every product has at least one option row (size/colour/material/custom) with stock. |
 | Temporary passwords | — | After the first deploy, use *Reset password* for any account whose password was shared informally; the user will be forced to change it at next login. |
 
-### 5.3 Production migration plan (requires explicit approval before running)
-```bash
-# 1. read-only: show what would change (expected: 12 columns marked pending + incident_events table)
-npm run db:migrate -- --check
-# 2. apply (idempotent; safe to re-run)
-npm run db:migrate
-# 3. verify
-npm run db:check
-```
+### 5.3 Production migration plan (requires explicit approval before running) — full text in `PRODUCTION-MIGRATION-PLAN.md`
+
+**How the schema is actually applied.** The application applies its schema on every cold start: `initDatabase()` → `ensureSchema('postgres')` executes `schema.postgres.sql` and the 12 `ADD COLUMN IF NOT EXISTS` statements under `pg_advisory_lock(918273645)`. Every path that calls it can therefore change the database: `api/index.js` (Vercel handler, first request of each new instance), `server/index.js` (local start), `database/migrate.js` (apply), `database/check.js`, `database/seed.js`, `database/create-admin.js`. A Vercel deployment modifies the Supabase schema **at the first request served by an instance of the new build** — not at build time — and only when the deployed schema differs from the database; the old build's instances never issue the new DDL. `db:migrate -- --check` is the single exception: since the follow-up commit it is read-only.
+
+**Controlled process (each step needs approval):** approve the plan → Supabase backup (`Database → Backups`, or `pg_dump`) → read-only preview (`npm run db:migrate -- --check` plus the `information_schema` queries in the plan; expect 1 table missing, 12 columns pending) → deploy (the first request applies §1) *or* pre-apply explicitly with `npm run db:migrate` during a low-traffic window (the old build tolerates the additions) → verify (`--check` reports 0/0, `RLS: enabled`; `/api/health`) → create the real pickup locations → correct placeholder records → live smoke pass. The RLS statements are part of the schema file, so they are applied with the table; no separate dashboard step is required for `incident_events`.
+
+**Rollback:** redeploy `main` @ `4e5d62f` (the old build ignores the added columns/table); optional `DROP COLUMN IF EXISTS` / `DROP TABLE IF EXISTS incident_events` statements are listed in the plan and only make sense together with the application rollback.
 No env var changes are needed. No record is modified. Rollback: the columns/table are additive and ignored by the old build, so redeploying `main` is sufficient; dropping them is optional.
 
 ---
@@ -185,6 +198,8 @@ No env var changes are needed. No record is modified. Rollback: the columns/tabl
 3. **Email-based password reset** — does not exist and was out of scope (needs a provider + credentials).
 4. **`empty-ui.mjs`** needs a database with no super admin; it self-skips on a seeded DB.
 5. **Root `app.js`** kept (documented alternate Vercel entry); `api/index.js` + `vercel.json` are the active entry.
+5a. **Row Level Security is declared in the schema only for `incident_events`** (the table this release adds). The other 20 tables have RLS enabled through the Supabase dashboard, which a fresh project created from `schema.postgres.sql` would not reproduce. Recommended follow-up (not in this branch): declare `ENABLE ROW LEVEL SECURITY` for every table in the schema file and verify each in the dashboard.
+5b. **Schema is applied automatically on cold start by design.** If you prefer explicit, operator-driven migrations only, a follow-up could add an opt-in `DB_AUTO_MIGRATE=false` switch that makes `initDatabase()` verify (read-only) instead of apply, failing fast when the database is behind. Not implemented here; the plan in §5.3 is safe with the current behaviour because every statement is additive and idempotent.
 6. Deployment requirements unchanged from `DEPLOYMENT.md`: env `DATABASE_URL, NODE_ENV, SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, SUPABASE_STORAGE_BUCKET, PG_POOL_MAX`; run §5.3 after approval; then perform the §5.2 corrections and a live smoke pass (login per portal, catalog, add to cart, checkout with a real pickup location, admin pages).
 
 ---
@@ -193,4 +208,4 @@ No env var changes are needed. No record is modified. Rollback: the columns/tabl
 
 **Ready for a staged production rollout, pending approval.** Merge `feature/final-production-fixes` → `main`, deploy, run the additive migration (§5.3), create the real pickup locations (§5.2) **immediately** — that alone unblocks checkout (B1) — then do the live smoke pass and the `qa-upload` staging run. Decide separately on the Vercel region (B7).
 
-Commits: `accc2bf` role separation · `f8d34c7` migrations · `1d4e08d` labels · `919e0b8` mixed-org checkout + regression suite · `b8f1118` pickup admin + scheduling · `f198c89` recommended sections + variant model · `69931a1` network/users/orgs/audit trail/forced password change · `5040c8e` incident dialog, single authed limits route, browser suites · `f5a4c73` PG boolean fix, dead code removal · *(docs)*.
+Commits: `accc2bf` role separation · `f8d34c7` migrations · `1d4e08d` labels · `919e0b8` mixed-org checkout + regression suite · `b8f1118` pickup admin + scheduling · `f198c89` recommended sections + variant model · `69931a1` network/users/orgs/audit trail/forced password change · `5040c8e` incident dialog, single authed limits route, browser suites · `f5a4c73` PG boolean fix, dead code removal · `d1c49f9` docs + report · *(follow-up, after independent review)* read-only `--check`, RLS + privilege revoke for `incident_events`, `migrate-check`/`rls` suites, incident-endpoint 403 checks, startup-path review, docs.
