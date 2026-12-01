@@ -35,7 +35,7 @@ Staff features:
 - Dashboard KPIs, sales trends, recent orders, and low-stock alerts.
 - Product creation, editing, archiving, variant stock management, and product image upload.
 - Order filtering, status transitions, cancellation/restocking, and CSV export.
-- Organization management for Superadmins.
+- Organization management for Superadmins: create, search/filter, view details (members, merchandise, record counts), edit code/name/category/description/accent colour/status with unique codes, deactivate, and **permanently delete an empty organization** — deletion is refused with the blocking records listed when members, products or orders exist (deactivate instead); history is never cascaded.
 - User creation, profile editing, role/organization assignment, activation, suspension, and password reset for Superadmins.
 - Reports for orders, merchandise, and simulated network data.
 - Simulated network monitoring, device management, topology, IP registry, and incident workflows.
@@ -252,6 +252,8 @@ Variable names are defined in `.env.example` and read by `server/config/env.js`.
 | `PORT` | Local HTTP port; defaults to `3000`. |
 | `HOST` | Local bind address; defaults to `0.0.0.0`. |
 | `PG_POOL_MAX` | PostgreSQL pool size; defaults to `3`. |
+| `DB_AUTO_MIGRATE` | `true` (default): every cold start applies the idempotent schema + additive column migrations. `false`: start-up only verifies the schema read-only and refuses to serve (`SCHEMA_BEHIND`) until `npm run db:migrate` has been run. |
+| `CORS_ORIGINS` | Comma-separated browser origins allowed to call the API cross-origin; empty = same-origin only. Never credentialed (Bearer tokens). |
 | `SESSION_TTL_HOURS` | Session lifetime; defaults to 168 hours. |
 | `SEED_PASSWORD` | Local seed password override. Never use for production. |
 | `ADMIN_EMAIL`, `ADMIN_PASSWORD`, `ADMIN_FIRST_NAME`, `ADMIN_LAST_NAME` | Inputs for the one-off `create-admin` script. |
@@ -273,7 +275,9 @@ npm run db:migrate
 npm run db:check
 ```
 
-`db:migrate` applies the idempotent PostgreSQL schema — the same DDL every server cold start applies (`initDatabase()` → `ensureSchema`). `db:migrate -- --check` is **read-only**: it opens a read-only connection (SQLite `readonly` handle / PostgreSQL `default_transaction_read_only`), never initialises the application database, and prints the missing tables, pending columns, exact DDL, rollback statements and the Row Level Security state of `incident_events`. `db:check` is **not** read-only — it starts the database layer (thereby applying any pending additive migration, like a cold start) and then reports connectivity, tables, foreign keys and the Superadmin count. `db:migrate:sqlite-to-pg` is a guarded one-way data migration and should only target a disposable or explicitly approved PostgreSQL database.
+Set `DB_AUTO_MIGRATE=false` to stop cold starts from applying anything: start-up then verifies the schema read-only and answers 503 `SCHEMA_BEHIND` until an operator runs `npm run db:migrate` (the explicit-migration mode described in `PRODUCTION-MIGRATION-PLAN.md`).
+
+`db:migrate` applies the idempotent PostgreSQL schema — the same DDL every server cold start applies by default (`initDatabase()` → `ensureSchema`). `db:migrate -- --check` is **read-only**: it opens a read-only connection (SQLite `readonly` handle / PostgreSQL `default_transaction_read_only`), never initialises the application database, and prints the missing tables, pending columns, exact DDL, rollback statements and the Row Level Security state of `incident_events`. `db:check` is **not** read-only — it starts the database layer (thereby applying any pending additive migration, like a cold start) and then reports connectivity, tables, foreign keys and the Superadmin count. `db:migrate:sqlite-to-pg` is a guarded one-way data migration and should only target a disposable or explicitly approved PostgreSQL database.
 
 ## 19. Superadmin setup
 
@@ -322,7 +326,14 @@ npm run test:storage      # Supabase Storage contract using a local stub
 npm run test:migration    # dialect and transaction checks
 npm run test:setup        # scratch PostgreSQL setup flow
 npm run test:postgres     # PostgreSQL concurrency/integration checks
-npm run test:browser      # configured Playwright browser suites
+npm run test:browser      # configured Playwright browser suites (incl. organization CRUD + guarded delete)
+npm run test:regression   # every corrected audit finding
+npm run test:organizations # organization CRUD + deletion safeguards (55 checks)
+npm run test:migrate-check  # db:migrate -- --check is read-only (SQLite always, PostgreSQL if local)
+npm run test:startup-guard # DB_AUTO_MIGRATE=false verify-only start-up (SQLite always, PostgreSQL if local)
+npm run test:security     # CORS/CSP/headers/body limits/401/login rate limit (own servers)
+npm run test:rls          # incident_events Row Level Security + service-role review (local PostgreSQL)
+npm run test:storage:staging  # real Storage path against a STAGING project only (NOT PERFORMED without credentials)
 npm audit                 # dependency advisories
 ```
 
@@ -375,6 +386,9 @@ No production deployment is performed by this repository’s scripts.
 - Review organization-scoped authorization whenever adding a new admin endpoint.
 - Keep password reset and account-status changes Superadmin-only.
 - Review Vercel and Supabase logs for connection failures without copying secrets into issue reports.
+- Cross-origin API access is off unless the origin is listed in `CORS_ORIGINS`; it is never credentialed.
+- `incident_events` is created with Row Level Security enabled (no policies = default deny for `anon`/`authenticated`) and the anon/authenticated privileges revoked; the service-role key bypasses RLS by design and is used only by the Storage service on the server.
+- Organization deletion is blocked by the server whenever members, products or orders exist; the foreign keys remain the final guard.
 
 ## 25. Future improvements
 

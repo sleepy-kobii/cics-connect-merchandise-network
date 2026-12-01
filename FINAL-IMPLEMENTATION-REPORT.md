@@ -1,6 +1,6 @@
 # CICS Connect — Final Implementation Report
 
-**Date:** 1 December 2026 · **Branch:** `feature/final-production-fixes` · **Base:** `main` @ `4e5d62f` · **Head:** see `git log` (9 implementation commits + docs + 1 follow-up commit after independent review)
+**Date:** 1 December 2026 · **Branch:** `feature/final-production-fixes` · **Base:** `main` @ `4e5d62f` · **Head:** see `git log` (9 implementation commits + docs + 1 follow-up commit + 5 finalization commits)
 
 This report closes the audit (`CICS-Connect-AUDIT-REPORT.md`, 16 phases, blockers B1–B7). Every
 approved finding was implemented on the development branch, covered by regression tests, and
@@ -146,7 +146,7 @@ All results below are from the **final commit** (`f5a4c73`), run locally in the 
 | `ui.test.mjs` (8 student + 16 admin pages incl. VLANs and Activity log; console errors, failed requests, error alerts, mobile overflow) | 0 problems | **PASS** |
 | `ux-sweep.mjs` | 10 / 0 | **PASS** |
 
-**Totals (follow-up commit):** API/integration — SQLite 379/379 (350 + 5 new 403 checks + 24 `migrate-check` SQLite checks); PostgreSQL 463/463 (418 + 5 + 19 `migrate-check` PostgreSQL checks + 21 `rls` checks); `storage` 3/3 is dialect-independent. Browser — 459 checks passed, 0 failed, 6 blocked (one suite), 1 suite not applicable.
+**Totals after the follow-up commit:** API/integration — SQLite 379/379 (350 + 5 new 403 checks + 24 `migrate-check` SQLite checks); PostgreSQL 463/463 (418 + 5 + 19 `migrate-check` PostgreSQL checks + 21 `rls` checks); `storage` 3/3 is dialect-independent. Browser — 459 checks passed, 0 failed, 6 blocked (one suite), 1 suite not applicable. **Superseded by §4.6** (finalization pass: SQLite 475/475, PostgreSQL 538/538, browser 487/0/6).
 
 ### 4.4 What the browser run caught (and was fixed)
 Three defects surfaced only in the browser suites and were fixed before this report:
@@ -180,6 +180,37 @@ Three suites were stale relative to approved behaviour and were updated (not the
 | Product `"1"` | Placeholder product | Edit or archive in **Merchandise**; ensure every product has at least one option row (size/colour/material/custom) with stock. |
 | Temporary passwords | — | After the first deploy, use *Reset password* for any account whose password was shared informally; the user will be forced to change it at next login. |
 
+### 4.6 Finalization pass (5 commits after `2652450`) — feature completion, security, dialect fix
+
+| Commit | Change | Tests |
+|---|---|---|
+| `ca7101d` | **Organization management completed:** details endpoint; **permanent delete of an empty organization** inside a transaction with row lock, dependency re-count (users, products incl. archived, orders, plus variants/images/cart lines/order items for information), foreign keys as the final guard; organizations with records → 409 naming each blocker and offering deactivation; activity log records code, name and administrator; Super Admin page gains search, status/category filters, a details dialog (members, merchandise, counts) and a delete dialog with both states (blocked → "Deactivate instead"; empty → "Delete <CODE> permanently"); a 409 race switches to the blocked view. No schema change. | `tests/organizations.test.js` 55/55 (SQLite + PG); `tests/browser/organizations.test.mjs` 28/28 |
+| `45457ab` | **`DB_AUTO_MIGRATE=false` start-up guard:** opt-in verify-only boot (never issues DDL), `SCHEMA_BEHIND` 503 from the Vercel handler, boot failure locally; default behaviour unchanged. | `tests/startup-guard.test.js` 24/24 |
+| `a31f32a` | **Case-insensitive search on PostgreSQL** (`ILIKE`, shim maps to `LIKE`): the storefront search for "lace" missed "Official ID Lace" on the production dialect; found by the Playwright `selection-workflow` suite against the PG-backed server. 21 predicates. | 4 new `api.test.js` checks → 129/129 (SQLite + PG); `selection-workflow` 54/54 on PG |
+| `42d28b3` | **CORS wired** (`CORS_ORIGINS` allow-list, never credentialed; empty = same-origin as before); chart values escaped. | `tests/security.test.js` 22/22 |
+| `193c919` | **RLS service-role review** (BYPASSRLS role documented + static review of key usage); **Storage staging procedure + script** (`docs/STORAGE-STAGING-PROCEDURE.md`, `tests/staging/storage-staging.mjs`) — network part **NOT PERFORMED**; npm scripts. | `tests/rls.test.js` 28/28; staging local checks 11/11 |
+
+**Actual results of the full re-run after the finalization pass** (fresh seeds; servers `:3100` SQLite `/tmp/audit-test.db`, `:3102` PostgreSQL 17 `cics_test`):
+
+| Suite | SQLite | PostgreSQL 17 |
+|---|---|---|
+| api | 129 | 129 |
+| regression | 188 | 188 |
+| organizations | 55 | 55 |
+| management | 17 | 17 |
+| migration | 22 | 22 |
+| storage | 3 | — |
+| postgres (races) / setup | — | 19 / 52 |
+| migrate-check (SQLite part / PG part) | 24 | 19 |
+| startup-guard (SQLite part / PG part) | 15 | 9 |
+| security (own servers) | 22 | — |
+| rls | — | 28 |
+| **Total** | **475 / 0 failed** | **538 / 0 failed** |
+
+Browser — all 25 Playwright suites (Chromium): **487 PASS / 0 FAIL / 6 BLOCKED / 1 skipped / 1 informational**, `ui.test` clean on 24 pages. The 6 BLOCKED are `qa-upload` (storage not configured — see the staging procedure); `empty-ui` is skipped because the seeded database has a super admin; `ref-compare` is informational. The four notification/orphan suites read the SQLite file and therefore ran against the SQLite server (`DB_PATH` set).
+
+**Not performed:** anything against production; the Storage staging network checks (no staging project/credentials); `empty-ui` against a super-admin-less database.
+
 ### 5.3 Production migration plan (requires explicit approval before running) — full text in `PRODUCTION-MIGRATION-PLAN.md`
 
 **How the schema is actually applied.** The application applies its schema on every cold start: `initDatabase()` → `ensureSchema('postgres')` executes `schema.postgres.sql` and the 12 `ADD COLUMN IF NOT EXISTS` statements under `pg_advisory_lock(918273645)`. Every path that calls it can therefore change the database: `api/index.js` (Vercel handler, first request of each new instance), `server/index.js` (local start), `database/migrate.js` (apply), `database/check.js`, `database/seed.js`, `database/create-admin.js`. A Vercel deployment modifies the Supabase schema **at the first request served by an instance of the new build** — not at build time — and only when the deployed schema differs from the database; the old build's instances never issue the new DDL. `db:migrate -- --check` is the single exception: since the follow-up commit it is read-only.
@@ -199,7 +230,7 @@ No env var changes are needed. No record is modified. Rollback: the columns/tabl
 4. **`empty-ui.mjs`** needs a database with no super admin; it self-skips on a seeded DB.
 5. **Root `app.js`** kept (documented alternate Vercel entry); `api/index.js` + `vercel.json` are the active entry.
 5a. **Row Level Security is declared in the schema only for `incident_events`** (the table this release adds). The other 20 tables have RLS enabled through the Supabase dashboard, which a fresh project created from `schema.postgres.sql` would not reproduce. Recommended follow-up (not in this branch): declare `ENABLE ROW LEVEL SECURITY` for every table in the schema file and verify each in the dashboard.
-5b. **Schema is applied automatically on cold start by design.** If you prefer explicit, operator-driven migrations only, a follow-up could add an opt-in `DB_AUTO_MIGRATE=false` switch that makes `initDatabase()` verify (read-only) instead of apply, failing fast when the database is behind. Not implemented here; the plan in §5.3 is safe with the current behaviour because every statement is additive and idempotent.
+5b. **Schema is applied automatically on cold start by design (default).** Since `45457ab` an opt-in `DB_AUTO_MIGRATE=false` makes `initDatabase()` verify (read-only) instead of apply and refuse to serve with `SCHEMA_BEHIND` until an operator has run `npm run db:migrate` — the way to make production migrations explicit operator steps. The current production env does not set it, so the first request of a new deployment applies §1 (all statements additive and idempotent); the plan recommends setting it **after** the migration has been applied.
 6. Deployment requirements unchanged from `DEPLOYMENT.md`: env `DATABASE_URL, NODE_ENV, SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, SUPABASE_STORAGE_BUCKET, PG_POOL_MAX`; run §5.3 after approval; then perform the §5.2 corrections and a live smoke pass (login per portal, catalog, add to cart, checkout with a real pickup location, admin pages).
 
 ---
@@ -208,4 +239,4 @@ No env var changes are needed. No record is modified. Rollback: the columns/tabl
 
 **Ready for a staged production rollout, pending approval.** Merge `feature/final-production-fixes` → `main`, deploy, run the additive migration (§5.3), create the real pickup locations (§5.2) **immediately** — that alone unblocks checkout (B1) — then do the live smoke pass and the `qa-upload` staging run. Decide separately on the Vercel region (B7).
 
-Commits: `accc2bf` role separation · `f8d34c7` migrations · `1d4e08d` labels · `919e0b8` mixed-org checkout + regression suite · `b8f1118` pickup admin + scheduling · `f198c89` recommended sections + variant model · `69931a1` network/users/orgs/audit trail/forced password change · `5040c8e` incident dialog, single authed limits route, browser suites · `f5a4c73` PG boolean fix, dead code removal · `d1c49f9` docs + report · *(follow-up, after independent review)* read-only `--check`, RLS + privilege revoke for `incident_events`, `migrate-check`/`rls` suites, incident-endpoint 403 checks, startup-path review, docs.
+Commits: `accc2bf` role separation · `f8d34c7` migrations · `1d4e08d` labels · `919e0b8` mixed-org checkout + regression suite · `b8f1118` pickup admin + scheduling · `f198c89` recommended sections + variant model · `69931a1` network/users/orgs/audit trail/forced password change · `5040c8e` incident dialog, single authed limits route, browser suites · `f5a4c73` PG boolean fix, dead code removal · `d1c49f9` docs + report · *(follow-up, after independent review)* read-only `--check`, RLS + privilege revoke for `incident_events`, `migrate-check`/`rls` suites, incident-endpoint 403 checks, startup-path review, docs · *(finalization pass)* `ca7101d` organization CRUD + guarded delete · `45457ab` `DB_AUTO_MIGRATE=false` start-up guard · `a31f32a` case-insensitive search on PostgreSQL · `42d28b3` CORS wiring, chart escaping, security suite · `193c919` RLS service-role review, Storage staging procedure · *(final docs)*.

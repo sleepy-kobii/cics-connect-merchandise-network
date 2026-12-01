@@ -19,6 +19,16 @@
 > `tests/rls.test.js`. The exact production procedure — startup paths, cold-start behaviour, backup,
 > read-only preview, sequence and rollback — is `PRODUCTION-MIGRATION-PLAN.md`. Nothing has been run
 > against production.
+>
+> **Third addendum — finalization pass (same branch, still not deployed).** Five further commits:
+> complete organization CRUD with a guarded permanent delete (refused while members, products or
+> orders exist; deactivation offered instead; activity log), an opt-in `DB_AUTO_MIGRATE=false`
+> verify-only start-up, a case-insensitive search fix for PostgreSQL (the production dialect missed
+> mixed-case queries), `CORS_ORIGINS` actually wired (same-origin only unless listed; never
+> credentialed), a service-role review for the `incident_events` RLS, and a Storage staging
+> procedure/script whose network part is **NOT PERFORMED**. Local results: SQLite 475/475,
+> PostgreSQL 538/538, 25 Playwright suites 487 PASS / 0 FAIL / 6 BLOCKED / 1 skipped. See
+> `FINAL-IMPLEMENTATION-REPORT.md` §4.6 and `CICS-Connect-AUDIT-REPORT.md` §17.
 
 Follow-up to `DELIVERY-REPORT.md`. This round did two things: verified the
 remaining gaps, and fixed the three defects that verification exposed.

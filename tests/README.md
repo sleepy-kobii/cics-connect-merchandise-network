@@ -5,15 +5,19 @@ Four layers. Everything runs against a **live server**; the browser suites read
 
 | File | What it does | Runtime | Result |
 |---|---|---|---|
-| `api.test.js` | 125 backend checks over HTTP (auth, RBAC, catalog, cart, orders, admin, error handling) | ~2 s | 125 passed |
-| `regression.test.js` | 183 checks for every corrected audit finding: role separation, mixed-organization checkout, pickup scheduling, variants, network registry (VLANs, links, IPs), incidents and exports, temporary passwords and sorting, activity log and upload limits | ~3 s | 183 passed |
+| `api.test.js` | 129 backend checks over HTTP (auth, RBAC, catalog incl. case-insensitive search, cart, orders, admin, error handling) | ~2 s | 129 passed |
+| `regression.test.js` | 188 checks for every corrected audit finding: role separation, mixed-organization checkout, pickup scheduling, variants, network registry (VLANs, links, IPs), incidents and exports (incl. 403 for non-super-admins), temporary passwords and sorting, activity log and upload limits | ~3 s | 188 passed |
+| `organizations.test.js` | 55 checks: organization create/read/update/delete — duplicate and invalid codes, details with dependencies, unique-code updates that keep relationships, delete refused (409) for organizations with users/products/orders with history untouched, deactivate alternative, empty organization deleted, 404/400/401/403, activity log | ~2 s | 55 passed |
 | `management.test.js` | 17 management checks for organization codes/status, administrator assignment, scoped access, and image errors | ~1 s | 17 passed |
 | `storage.test.js` | 3 Supabase Storage upload/delete contract checks against a local object-API stub | ~1 s | 3 passed |
 | `setup.test.js` | 52 checks for first-run setup against a scratch PostgreSQL database it creates and drops | ~3 s | 52 passed |
 | `migration.test.js` | 22 dialect, constraint, and transaction checks against the configured server | ~2 s | 22 passed |
 | `postgres.test.js` | 19 race checks (concurrent checkouts, stock) against a scratch PostgreSQL database | ~2 s | 19 passed (needs PostgreSQL) |
 | `migrate-check.test.js` | `db:migrate -- --check` is read-only and reports a correct plan: fixtures that are `main`'s schema verbatim, fingerprints before/after, driver-level write rejection, apply still works | ~6 s | 43 passed (24 SQLite; 19 PostgreSQL when a local server is reachable) |
-| `rls.test.js` | Row Level Security on `incident_events`: anon/authenticated cannot read/insert/update/delete, privileges revoked, application path still works | ~5 s | 21 passed (needs a local PostgreSQL; skips otherwise) |
+| `rls.test.js` | Row Level Security on `incident_events`: anon/authenticated cannot read/insert/update/delete, privileges revoked, application path still works; service-role (BYPASSRLS) review + static key-usage review | ~5 s | 28 passed (needs a local PostgreSQL; skips otherwise) |
+| `startup-guard.test.js` | `DB_AUTO_MIGRATE=false`: start-up never issues DDL, refuses with `SCHEMA_BEHIND` (handler 503, boot failure), fingerprints unchanged, default still migrates, RLS gap detected | ~8 s | 24 passed (15 SQLite always; 9 PostgreSQL when a local server is reachable) |
+| `security.test.js` | HTTP posture on its own disposable servers: CORS allow-list (never credentialed), CSP and security headers, 256 KB JSON limit, JSON 404 envelope, real asset 404s, 401 on admin/upload routes, login rate limit | ~5 s | 22 passed |
+| `staging/storage-staging.mjs` | The real Storage service against a **staging** project/bucket only (refuses production-looking targets); policy + magic-byte checks run locally | ~1 s local | 11 local checks passed; network checks **NOT PERFORMED** (exit 2 without staging credentials) |
 | `browser/` | Playwright suites — every screen, real user journeys, and per-feature regressions | 1–3 min | see below |
 
 ## Running
@@ -28,6 +32,10 @@ npm run test:regression  # every corrected audit finding (reseed first)
 npm run test:migrate-check  # db:migrate -- --check is read-only (SQLite always, PostgreSQL if local)
 npm run test:rls            # incident_events Row Level Security (local PostgreSQL only)
 npm run test:management  # management and organization regressions
+npm run test:organizations  # organization CRUD + guarded delete
+npm run test:startup-guard  # DB_AUTO_MIGRATE=false verify-only start-up
+npm run test:security       # CORS / CSP / headers / limits / rate limit (own servers)
+npm run test:storage:staging  # real Storage path vs a STAGING project (needs STAGING_* env; never production)
 npm run test:storage     # Storage contract without a real Supabase project
 npm run test:setup       # needs PostgreSQL
 npm run test:migration   # needs a running server
@@ -57,6 +65,7 @@ them silently. Now they behave the same from any working directory.
 | `cart-lines-test.mjs` | Same product + size merges; a different size stays a separate line |
 | `qa-test.mjs` | The add-to-cart modal: image, price, description, real sizes, stepper, subtotal, Cancel/Confirm |
 | `password-reset.mjs` | The two real recovery paths (self-service change, superadmin reset) and the guest page's honest "no email reset" state; also proves a reset revokes sessions and that admins cannot reset anyone |
+| `organizations.test.mjs` | Super Admin organization management: search/status/category filters, details dialog, the delete dialog in both states (blocked → deactivation offered, no permanent delete; empty → exactly one explicit "Delete <CODE> permanently"), create dialog, activity log entry, 390 px viewport (28 checks) |
 | `notif-*.mjs` | Notification badge, empty state, mark-all-read |
 | remaining suites | Focused regressions: role gates, topology (audit, pan/mobile), responsive layout, empty states, image upload (`qa-upload.mjs` reports its upload checks as **BLOCKED**, not failed, when image storage is unconfigured) |
 

@@ -22,6 +22,7 @@ The application owns its schema. `initDatabase()` (`server/db/index.js`) applies
 | 5 | `database/seed.js` | operator: `npm run seed` | Yes + writes rows — **never** on production |
 | 6 | `database/create-admin.js` | operator | Yes + writes a user |
 | 7 | `database/migrate.js --check` | operator: `npm run db:migrate -- --check` | **No** — read-only connection (fixed in the follow-up commit) |
+| 8 | any of 1–6 with `DB_AUTO_MIGRATE=false` | — | **No** — start-up verifies read-only and refuses to serve (`SCHEMA_BEHIND`, HTTP 503) until `npm run db:migrate` has run (`45457ab`) |
 
 **When exactly a Vercel cold start modifies Supabase:** never at build time. A new deployment
 produces new lambda instances; the **first request** each one handles runs `initDatabase()`, which
@@ -176,6 +177,15 @@ SELECT has_table_privilege('anon', 'public.incident_events', 'SELECT'); -- expec
 
 ---
 
+**Explicit-migration mode (recommended from the release after this one).** Paths 1–6 apply DDL only because
+`DB_AUTO_MIGRATE` defaults to `true`. With `DB_AUTO_MIGRATE=false` in the Vercel environment the
+application **never** migrates: a new instance verifies the schema read-only (every table declared in
+`schema.postgres.sql`, every column migration, RLS on `incident_events`) and answers 503
+`SCHEMA_BEHIND` until an operator has run `npm run db:migrate`. Do **not** set it for *this* release
+before the migration has been applied — the deployment would refuse to serve until you run step 4b.
+Set it afterwards, and make `npm run db:migrate` (step 4b) the standard first step of every later
+release. (`tests/startup-guard.test.js` proves the refused start-up leaves the database untouched.)
+
 ## 4. Controlled sequence (each step needs explicit approval before it is run)
 
 | Step | Action | Who | Writes? |
@@ -230,6 +240,9 @@ tolerates the additions and the new build applies them before serving.
   SUPABASE_STORAGE_BUCKET, PG_POOL_MAX` are present; nothing to add.
 * Supabase bucket `product-images` (public, 5 MB) covers the app's 4.5 MB upload cap.
 * Not changed by this release: Vercel region `iad1` ↔ Supabase `ap-southeast-2` (B7) — separate decision.
-* Optional hardening for later releases (not in this branch): declare `ENABLE ROW LEVEL SECURITY`
-  for every table in `schema.postgres.sql`; add an opt-in `DB_AUTO_MIGRATE=false` switch so cold
-  starts verify the schema read-only instead of applying it.
+* Optional hardening for a later release (not in this branch): declare `ENABLE ROW LEVEL SECURITY`
+  for every table in `schema.postgres.sql` (production's other 20 tables have it only through the
+  Supabase dashboard). The opt-in `DB_AUTO_MIGRATE=false` switch **is** in this branch (see §0).
+* Service-role note: Supabase's `service_role` bypasses RLS and keeps its privileges by design; the
+  application uses it only for Storage, on the server (`tests/rls.test.js` asserts this statically).
+  Never put the service key in client code or env vars reachable by the browser.

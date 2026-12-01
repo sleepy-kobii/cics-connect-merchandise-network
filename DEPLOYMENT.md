@@ -325,6 +325,8 @@ In **Project Settings → Environment Variables**, add:
 | `SUPABASE_STORAGE_BUCKET` | `product-images` | All |
 | `PG_POOL_MAX` | `3` | All |
 | `SESSION_TTL_HOURS` | `168` | All |
+| `DB_AUTO_MIGRATE` | *(optional)* `false` once you want migrations to be explicit operator steps — see §4e | All |
+| `CORS_ORIGINS` | *(optional, usually empty)* comma-separated origins allowed to call the API cross-origin; empty = same-origin only | All |
 
 Notes:
 
@@ -348,6 +350,11 @@ Notes:
   seeding/provisioning scripts.
 - Do **not** set `VERCEL=1` yourself; Vercel injects it.
 - Mark `DATABASE_URL` as **Sensitive** so it cannot be read back in the UI.
+- `DB_AUTO_MIGRATE=false` makes every instance refuse to serve (503 `SCHEMA_BEHIND`) while the
+  database is behind the build. Set it **after** the migration for a release has been applied, not
+  before, and run `npm run db:migrate` first for every later release.
+- The real Supabase Storage upload path can be verified without touching production:
+  `docs/STORAGE-STAGING-PROCEDURE.md` (`npm run test:storage:staging` against a separate project and bucket).
 
 ### 4c-1. Create the storage bucket first
 
@@ -399,6 +406,7 @@ database:
 | `database/migrate.js` (apply) | operator runs `npm run db:migrate` | Yes (same statements, same lock) |
 | `database/check.js`, `database/seed.js`, `database/create-admin.js` | operator runs them | Yes (they start the database layer) |
 | `database/migrate.js --check` | operator runs `npm run db:migrate -- --check` | **No — read-only connection** |
+| any of the above with `DB_AUTO_MIGRATE=false` | — | **No — start-up verifies read-only and refuses to serve (`SCHEMA_BEHIND`) until `npm run db:migrate` has run** |
 
 **When a Vercel deployment modifies Supabase:** not at build time. The first request served by an
 instance of the *new* build runs the DDL above. Instances of the previous build never issue the new
@@ -532,7 +540,9 @@ $h['Strict-Transport-Security']
 $h['X-Content-Type-Options']
 ```
 
-All three must be present.
+All three must be present. With `CORS_ORIGINS` empty (the default) no `Access-Control-Allow-Origin`
+header is sent — the API is same-origin only; if you ever list an origin, only that origin receives
+the header and credentials are never enabled.
 
 ### 5f. Confirm the database is actually being written
 
