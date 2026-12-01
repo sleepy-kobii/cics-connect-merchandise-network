@@ -1,5 +1,15 @@
 # CICS Connect — Production Readiness Verification
 
+> **Addendum — 2026-12-01, branch `feature/final-production-fixes`.** This document
+> describes the production deployment as verified at commit `4e5d62f` (main). The
+> audit fixes developed since then live on the development branch and are **not
+> deployed**; see `FINAL-IMPLEMENTATION-REPORT.md` for what changed, the local test
+> evidence, and the exact production migration plan. Two expectations in this file
+> change with that release: the upload size limit is **4.5 MB** (section 3, was
+> 5 MB — a 5 MB file now yields 413), and accounts created or reset by a superadmin
+> are issued a temporary password that must be changed at first login
+> (`users.must_change_password`, section 5).
+
 Follow-up to `DELIVERY-REPORT.md`. This round did two things: verified the
 remaining gaps, and fixed the three defects that verification exposed.
 

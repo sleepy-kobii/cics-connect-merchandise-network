@@ -5,11 +5,13 @@ Four layers. Everything runs against a **live server**; the browser suites read
 
 | File | What it does | Runtime | Result |
 |---|---|---|---|
-| `api.test.js` | 119 backend checks over HTTP (auth, RBAC, catalog, cart, orders, admin, error handling) | ~2 s | 119 passed |
+| `api.test.js` | 125 backend checks over HTTP (auth, RBAC, catalog, cart, orders, admin, error handling) | ~2 s | 125 passed |
+| `regression.test.js` | 183 checks for every corrected audit finding: role separation, mixed-organization checkout, pickup scheduling, variants, network registry (VLANs, links, IPs), incidents and exports, temporary passwords and sorting, activity log and upload limits | ~3 s | 183 passed |
 | `management.test.js` | 17 management checks for organization codes/status, administrator assignment, scoped access, and image errors | ~1 s | 17 passed |
 | `storage.test.js` | 3 Supabase Storage upload/delete contract checks against a local object-API stub | ~1 s | 3 passed |
 | `setup.test.js` | 52 checks for first-run setup against a scratch PostgreSQL database it creates and drops | ~3 s | 52 passed |
 | `migration.test.js` | 22 dialect, constraint, and transaction checks against the configured server | ~2 s | 22 passed |
+| `postgres.test.js` | 19 race checks (concurrent checkouts, stock) against a scratch PostgreSQL database | ~2 s | 19 passed (needs PostgreSQL) |
 | `browser/` | Playwright suites — every screen, real user journeys, and per-feature regressions | 1–3 min | see below |
 
 ## Running
@@ -20,6 +22,7 @@ npm start
 
 # Terminal 2
 npm test                 # backend API
+npm run test:regression  # every corrected audit finding (reseed first)
 npm run test:management  # management and organization regressions
 npm run test:storage     # Storage contract without a real Supabase project
 npm run test:setup       # needs PostgreSQL
@@ -43,7 +46,7 @@ them silently. Now they behave the same from any working directory.
 
 | Suite | What it proves |
 |---|---|
-| `ui.test.mjs` | All screens render for student and admin; fails on console error, failed request, error alert, or mobile overflow |
+| `ui.test.mjs` | All screens render for student and admin (including VLANs and Activity log); fails on console error, failed request, error alert, or mobile overflow |
 | `interaction.test.mjs` | 36 journeys: search → cart → checkout → tracking, admin workflows, RBAC denials |
 | `selection-workflow.mjs` | The full add-to-cart workflow: modal opens, nothing added until Confirm, size and colour selection, one-size products, quantity limits, live subtotal, out-of-stock options, merge vs separate lines, checkout preservation, and backend rejection of invalid input (54 checks) |
 | `role-switch-test.mjs` | The login role selector: geometry, keyboard support, exactly three roles |
@@ -51,7 +54,12 @@ them silently. Now they behave the same from any working directory.
 | `qa-test.mjs` | The add-to-cart modal: image, price, description, real sizes, stepper, subtotal, Cancel/Confirm |
 | `password-reset.mjs` | The two real recovery paths (self-service change, superadmin reset) and the guest page's honest "no email reset" state; also proves a reset revokes sessions and that admins cannot reset anyone |
 | `notif-*.mjs` | Notification badge, empty state, mark-all-read |
-| remaining suites | Focused regressions: role gates, topology, responsive layout, empty states, image upload |
+| remaining suites | Focused regressions: role gates, topology (audit, pan/mobile), responsive layout, empty states, image upload (`qa-upload.mjs` reports its upload checks as **BLOCKED**, not failed, when image storage is unconfigured) |
+
+The login page separates portals, so a suite that signs in as staff through the
+UI must select the Superadmin or Admin tab first; the server answers a mismatch
+with 403 `ROLE_MISMATCH`. `notif-*.mjs` and `orphan-test.mjs` read the database
+path from `DB_PATH` (default `/tmp/audit-test.db`).
 
 ### Order matters: these suites are stateful
 

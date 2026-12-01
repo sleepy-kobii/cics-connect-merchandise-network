@@ -94,7 +94,7 @@ client/                      Browser application
 database/                    Schemas, seed, reset, migration, and admin scripts
   schema.sql                 SQLite schema
   schema.postgres.sql        PostgreSQL schema
-  schema.mysql.sql           Optional MySQL reference schema
+  migrations.js              Additive, idempotent column/table migrations (both dialects)
 server/                     Express application
   app.js                     Middleware, API mounts, static files, SPA fallback
   index.js                   Local listener and graceful shutdown
@@ -145,7 +145,7 @@ Implemented route groups:
 
 - `GET /api/health` – database reachability and runtime health.
 - `GET /api/setup/status`, `POST /api/setup/superadmin` – one-time setup.
-- `POST /api/auth/login`, `POST /api/auth/register`, `POST /api/auth/logout`, `GET /api/auth/me`, `POST /api/auth/change-password` – authentication.
+- `POST /api/auth/login`, `POST /api/auth/register`, `POST /api/auth/logout`, `GET /api/auth/me`, `POST /api/auth/change-password` – authentication. The login portal (student / admin / super_admin) is enforced server-side (403 `ROLE_MISMATCH`); an account created or reset by a superadmin gets a temporary password and `mustChangePassword: true`, which the router routes to `/change-password` until the password is changed.
 - `GET /api/organizations`, `GET /api/organizations/:code` – public organization catalog data.
 - `GET /api/products`, `GET /api/products/categories`, `GET /api/products/:slug`, `GET /api/products/:slug/related` – catalog data.
 - `GET /api/pickup-locations`, `GET /api/home`, `GET /api/notifications`, `PATCH /api/notifications/:id/read` – student data.
@@ -155,9 +155,11 @@ Implemented route groups:
 - `/api/admin/products`, `/api/admin/products/:id`, `/api/admin/products/:id/variants`, `/api/admin/variants/:id`, `/api/admin/inventory/low-stock` – merchandise and inventory.
 - `/api/admin/orders`, `/api/admin/orders/:id`, `/api/admin/orders/:id/status` – staff order management.
 - `/api/admin/organizations`, `/api/admin/organizations/:id` – Superadmin organization management.
-- `/api/admin/users`, `/api/admin/users/:id`, `/api/admin/users/:id/reset-password` – Superadmin user management.
+- `/api/admin/users` (`sort`, `dir`, `role`, `status`, `organizationId`, `page`), `/api/admin/users/:id`, `/api/admin/users/:id/reset-password` – Superadmin user management; created or reset accounts must change their password at first login.
+- `GET /api/admin/activity-logs` – who changed what (merchandise, orders, users, organizations, pickup locations, network registry), paginated and filterable by action.
+- `GET/POST/PATCH/DELETE /api/admin/pickup-locations`, `GET /api/pickup-locations/:id/availability?date=` – pickup points, instructions and bookable time slots.
 - `GET/POST/DELETE /api/admin/product-images` and `GET /api/admin/product-images/limits` – product image storage.
-- `/api/admin/network/*`, `/api/admin/devices/*`, `/api/admin/incidents/*`, `/api/admin/ip-addresses/*` – Superadmin network management.
+- `/api/admin/network/*` (VLAN registry, topology links, alerts), `/api/admin/devices/*` (plus CSV export), `/api/admin/incidents/*` (create, edit, detail with timeline, acknowledge/resolve with technician and notes, CSV export), `/api/admin/ip-addresses/*` (reserve, assign, release, move) – Superadmin network management.
 - `/api/admin/reports/orders`, `/api/admin/reports/merchandise`, `/api/admin/reports/network`, `/api/admin/reports/export` – reports and CSV export.
 
 The definitive method-level route definitions are in `server/routes/`.
@@ -204,7 +206,7 @@ The application does not use Supabase client credentials in frontend JavaScript.
 
 ## 14. Product image storage
 
-Administrators upload raw JPEG, PNG, or WebP bytes through `POST /api/admin/product-images`. The server limits files to 5 MB, checks magic bytes, uploads under a UUID object name, and returns a public storage URL.
+Administrators upload raw JPEG, PNG, or WebP bytes through `POST /api/admin/product-images`. The server limits files to 4.5 MB (the Vercel request-body ceiling; `GET /api/admin/product-images/limits` publishes `{ maxBytes, formats, configured }` so the form validates with the same number and disables itself when storage is unconfigured), checks magic bytes, uploads under a UUID object name, and returns a public storage URL.
 
 The merchandise form supports preview, progress, replacement, removal, and cleanup of pending or replaced storage objects. If Supabase Storage is not configured, valid uploads return a clear 503 response; invalid images are rejected before storage configuration is checked.
 
