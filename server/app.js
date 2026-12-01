@@ -26,6 +26,27 @@ export function buildApp() {
 
   app.disable('x-powered-by');
   app.set('trust proxy', 1); // Vercel terminates TLS in front of the function
+
+  // Cross-origin access is OFF unless the origin is listed in CORS_ORIGINS.
+  // CORS_ORIGINS was documented before but never wired: the API was (and with
+  // an empty list still is) same-origin only, which is the secure default.
+  // Authentication uses a Bearer token held by the client, not cookies, so
+  // credentials are never enabled here — a listed origin may call the API,
+  // it can never ride on a visitor's cookie.
+  const allowedOrigins = new Set(config.corsOrigins);
+  app.use((req, res, next) => {
+    const origin = req.get('origin');
+    if (origin && allowedOrigins.has(origin)) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Vary', 'Origin');
+      res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PATCH,DELETE,OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type');
+      res.setHeader('Access-Control-Max-Age', '600');
+    }
+    if (req.method === 'OPTIONS') return res.status(204).end();
+    return next();
+  });
+
   app.use(express.json({ limit: '256kb' }));
   app.use(attachUser);
 
