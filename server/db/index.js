@@ -15,6 +15,27 @@ import { config } from '../config/env.js';
 let adapter = null;
 let initialised = null;
 
+/**
+ * Thrown by start-up when `DB_AUTO_MIGRATE=false` and the database does not
+ * match this build. Carries the detail for the operator (server log); the
+ * HTTP layer only reports that a migration is pending.
+ */
+export class SchemaBehindError extends Error {
+  constructor({ missingTables, pendingColumns, rls }) {
+    const gap = [
+      `${missingTables.length} table(s) missing${missingTables.length ? ` (${missingTables.join(', ')})` : ''}`,
+      `${pendingColumns.length} column(s) pending${pendingColumns.length ? ` (${pendingColumns.map((c) => `${c.table}.${c.column}`).join(', ')})` : ''}`,
+      ...(rls ? [rls] : []),
+    ].join(', ');
+    super(`Database schema is behind this build: ${gap}. Automatic migration is disabled on this deployment (DB_AUTO_MIGRATE=false). Run \`npm run db:migrate\` against this database, then restart / redeploy.`);
+    this.name = 'SchemaBehindError';
+    this.code = 'SCHEMA_BEHIND';
+    this.missingTables = missingTables;
+    this.pendingColumns = pendingColumns;
+    this.rls = rls ?? null;
+  }
+}
+
 /** The query interface the services use. */
 export function db() {
   if (!adapter) throw new Error('Database has not been initialised. Call initDatabase() first.');
@@ -43,7 +64,8 @@ async function bootstrap() {
     const { createPool, postgresAdapter } = await import('./postgres.js');
     createPool(config.databaseUrl, { max: config.pgPoolMax });
     adapter = postgresAdapter;
-    await ensureSchema('postgres');
+    if (config.autoMigrate) await ensureSchema('postgres');
+    else await verifySchema('postgres');
     return adapter;
   }
 
@@ -51,12 +73,52 @@ async function bootstrap() {
   // deployment (Vercel) must never load it. Keeping the require out of the
   // top-level import graph is what makes that possible.
   const { createSqliteAdapter } = await import('./sqlite.js');
-  adapter = createSqliteAdapter(config.dbPath);
-  // SQLite applied its CREATE TABLE schema when the file was opened; columns
-  // added to existing tables after the first release are brought up here.
   const { applyColumnMigrations } = await import('./migrations.js');
-  await applyColumnMigrations(adapter);
+  if (config.autoMigrate) {
+    adapter = createSqliteAdapter(config.dbPath);
+    // SQLite applied its CREATE TABLE schema when the file was opened; columns
+    // added to existing tables after the first release are brought up here.
+    await applyColumnMigrations(adapter);
+  } else {
+    // Verify only: the file is opened without its schema, nothing is created.
+    adapter = createSqliteAdapter(config.dbPath, { applySchema: false });
+    await verifySchema('sqlite');
+  }
   return adapter;
+}
+
+/** Table names declared in a schema file (CREATE TABLE IF NOT EXISTS …). */
+function declaredTables(sql) {
+  return [...sql.matchAll(/CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+(\w+)/gi)].map((m) => m[1]);
+}
+
+/**
+ * Read-only start-up check used when DB_AUTO_MIGRATE=false. Issues SELECTs
+ * only. Throws SchemaBehindError when anything the build expects is absent:
+ * the instance then refuses to serve instead of migrating the database.
+ */
+async function verifySchema(dialect) {
+  const file = dialect === 'postgres' ? 'schema.postgres.sql' : 'schema.sql';
+  const expected = declaredTables(readFileSync(join(config.root, 'database', file), 'utf8'));
+  const present = dialect === 'postgres'
+    ? (await adapter.all(`SELECT table_name AS name FROM information_schema.tables WHERE table_schema = 'public'`, [])).map((r) => r.name)
+    : (await adapter.all(`SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'`, [])).map((r) => r.name);
+  const missingTables = expected.filter((t) => !present.includes(t));
+
+  const { pendingColumnMigrations } = await import('./migrations.js');
+  // A column on a table that does not exist yet is implied by the table gap.
+  const pendingColumns = (await pendingColumnMigrations(adapter))
+    .filter((c) => !missingTables.includes(c.table));
+
+  let rls = null;
+  if (dialect === 'postgres' && !missingTables.includes('incident_events')) {
+    const row = await adapter.get(`SELECT relrowsecurity AS enabled FROM pg_class WHERE relname = 'incident_events'`, []);
+    if (!row?.enabled) rls = 'Row Level Security is not enabled on incident_events';
+  }
+
+  if (missingTables.length || pendingColumns.length || rls) {
+    throw new SchemaBehindError({ missingTables, pendingColumns, rls });
+  }
 }
 
 /**

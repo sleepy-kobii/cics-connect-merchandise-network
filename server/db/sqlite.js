@@ -13,13 +13,15 @@ import { config } from '../config/env.js';
 
 let instance = null;
 
-function open(dbPath) {
+function open(dbPath, { applySchema = true } = {}) {
   if (instance) return instance;
   mkdirSync(dirname(dbPath), { recursive: true });
   const db = new Database(dbPath);
   db.pragma('journal_mode = WAL');
   db.pragma('foreign_keys = ON');
-  db.exec(readFileSync(join(config.root, 'database', 'schema.sql'), 'utf8'));
+  // With DB_AUTO_MIGRATE=false the file is opened WITHOUT creating tables:
+  // start-up verifies the schema instead (see verifySchema in db/index.js).
+  if (applySchema) db.exec(readFileSync(join(config.root, 'database', 'schema.sql'), 'utf8'));
   instance = db;
   return db;
 }
@@ -85,8 +87,8 @@ export function openSqliteReadonly(dbPath) {
   };
 }
 
-export function createSqliteAdapter(dbPath) {
-  const db = open(dbPath);
+export function createSqliteAdapter(dbPath, { applySchema = true } = {}) {
+  const db = open(dbPath, { applySchema });
   const handle = makeHandle(db);
 
   return {
