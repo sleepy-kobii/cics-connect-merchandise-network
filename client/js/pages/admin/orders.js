@@ -18,7 +18,7 @@ const NEXT_ACTIONS = {
     { status: 'cancelled', label: 'Cancel order', cls: 'btn--danger' },
   ],
   ready_for_pickup: [
-    { status: 'completed', label: 'Mark completed', cls: 'btn--primary' },
+    { status: 'completed', label: 'Mark collected', cls: 'btn--primary' },
     { status: 'cancelled', label: 'Cancel order', cls: 'btn--danger' },
   ],
   completed: [],
@@ -37,7 +37,7 @@ export async function adminOrdersPage({ outlet }) {
     <div class="page-head">
       <div class="page-head__text">
         <h1>Orders</h1>
-        <p class="page-head__sub">Manage the order lifecycle from processing to pickup.</p>
+        <p class="page-head__sub">Manage the order lifecycle from pending to pickup.</p>
       </div>
       <div class="page-head__actions">
         <button class="btn btn--ghost" id="export-orders">${iconSvg('download')} Export CSV</button>
@@ -51,9 +51,9 @@ export async function adminOrdersPage({ outlet }) {
       </div>
       <select class="select" id="order-status">
         <option value="">All statuses</option>
-        <option value="processing">Processing</option>
+        <option value="processing">Pending</option>
         <option value="ready_for_pickup">Ready for pickup</option>
-        <option value="completed">Completed</option>
+        <option value="completed">Collected</option>
         <option value="cancelled">Cancelled</option>
       </select>
       <select class="select" id="order-org"><option value="">All organizations</option></select>

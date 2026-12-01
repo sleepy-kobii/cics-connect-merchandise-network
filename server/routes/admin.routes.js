@@ -118,7 +118,7 @@ router.patch('/products/:id', asyncHandler(async (req, res) => {
 router.delete('/products/:id', asyncHandler(async (req, res) => {
   await assertProductScope(req.user, Number(req.params.id));
   await admin.archiveProduct(Number(req.params.id), { organizationId: organizationScope(req.user) });
-  ok(res, { message: 'Product archived.' });
+  ok(res, { message: 'Product marked Not Available.' });
 }));
 
 router.post('/products/:id/variants', asyncHandler(async (req, res) => {

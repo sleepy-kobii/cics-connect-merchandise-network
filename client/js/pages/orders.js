@@ -3,6 +3,7 @@ import {
   esc, fmtMoney, fmtDate, fmtRelative, iconSvg, loadingBlock, errorBlock, emptyState, mediaMarkup, toast,
 } from '../dom.js';
 import { studentLayout, wireLayoutEvents } from '../layouts.js';
+import { orderStatusLabel } from '../labels.js';
 
 const STATUS_BADGE = {
   processing: 'badge--blue',
@@ -11,12 +12,9 @@ const STATUS_BADGE = {
   cancelled: 'badge--gray',
 };
 
-const JOURNEY = [
-  { status: 'processing', label: 'Order placed', note: 'Your order was received by the student organization.' },
-  { status: 'ready_for_pickup', label: 'Processing', note: 'Being processed by the student organization.' },
-  { status: 'ready_for_pickup', label: 'Ready for pickup', note: 'Bring your student ID to the pickup counter.' },
-  { status: 'completed', label: 'Completed', note: 'Picked up at the counter.' },
-];
+// Pickup workflow as the student reads it: Pending → Ready for pickup → Collected.
+// `processing` is the stored value for "Pending".
+const PICKUP_STEPS = ['processing', 'ready_for_pickup', 'completed'];
 
 export function orderListPage({ outlet }) {
   outlet.innerHTML = studentLayout(`
@@ -32,9 +30,9 @@ export function orderListPage({ outlet }) {
       </div>
       <div class="tabs" id="order-tabs">
         <button class="tab is-active" data-filter="">All orders</button>
-        <button class="tab" data-filter="processing">Processing</button>
+        <button class="tab" data-filter="processing">Pending</button>
         <button class="tab" data-filter="ready_for_pickup">Ready for pickup</button>
-        <button class="tab" data-filter="completed">Completed</button>
+        <button class="tab" data-filter="completed">Collected</button>
         <button class="tab" data-filter="cancelled">Cancelled</button>
       </div>
       <div id="orders-list">${loadingBlock('Loading orders…')}</div>
@@ -126,16 +124,16 @@ export async function orderTrackingPage({ outlet, params }) {
     if (!historyByStatus[entry.status]) historyByStatus[entry.status] = entry;
   }
 
-  const steps = [
-    { key: 'processing', label: 'Order placed', note: historyByStatus.processing?.note ?? 'Order received.' },
-    { key: 'processing2', label: 'Processing', note: 'Being processed by the student organization.' },
-    { key: 'ready_for_pickup', label: 'Ready for pickup', note: 'Bring your student ID to the counter.' },
-    { key: 'completed', label: 'Completed', note: 'Picked up at the counter.' },
-  ];
+  const STEP_NOTES = {
+    processing: 'Your order was received and is pending preparation.',
+    ready_for_pickup: 'Bring your student ID (or a photo of it) to the pickup counter.',
+    completed: 'Order collected at the pickup counter.',
+  };
+  const steps = PICKUP_STEPS.map((key) => ({ key, label: orderStatusLabel(key), note: historyByStatus[key]?.note || STEP_NOTES[key] }));
 
   const rank = { processing: 1, ready_for_pickup: 2, completed: 3, cancelled: 0 };
   const currentRank = rank[order.status] ?? 1;
-  const stepRank = { processing: 1, processing2: 1, ready_for_pickup: 2, completed: 3 };
+  const stepRank = { processing: 1, ready_for_pickup: 2, completed: 3 };
 
   container.innerHTML = `
     ${justPlaced ? `<div class="alert alert--info">${iconSvg('checkCircle')}
@@ -183,7 +181,7 @@ export async function orderTrackingPage({ outlet, params }) {
           <div class="timeline">
             ${steps.map((step) => {
               const done = currentRank >= (stepRank[step.key] ?? 0);
-              const entry = historyByStatus[step.key === 'processing2' ? 'processing' : step.key];
+              const entry = historyByStatus[step.key];
               return `<div class="timeline__item ${done ? 'is-done' : ''}">
                 <span class="timeline__dot">${done ? iconSvg('check') : ''}</span>
                 <div class="timeline__title">${esc(step.label)}

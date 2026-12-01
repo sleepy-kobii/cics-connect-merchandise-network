@@ -11,9 +11,9 @@ function greeting() {
 }
 
 const STATUS_META = {
-  processing: { label: 'Processing', icon: 'clock', color: 'var(--blue-600)' },
+  processing: { label: 'Pending', icon: 'clock', color: 'var(--blue-600)' },
   ready_for_pickup: { label: 'Ready for pickup', icon: 'box', color: 'var(--amber-600)' },
-  completed: { label: 'Completed', icon: 'checkCircle', color: 'var(--green-600)' },
+  completed: { label: 'Collected', icon: 'checkCircle', color: 'var(--green-600)' },
   cancelled: { label: 'Cancelled', icon: 'alert', color: 'var(--text-500)' },
 };
 

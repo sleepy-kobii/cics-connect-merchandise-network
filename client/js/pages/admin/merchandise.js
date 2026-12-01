@@ -5,6 +5,7 @@ import {
 } from '../../dom.js';
 import { adminLayout, wireLayoutEvents } from '../../layouts.js';
 import { createImageField } from '../../components/image-field.js';
+import { productStatusLabel } from '../../labels.js';
 
 function paginationMarkup(meta) {
   if (!meta || meta.totalPages <= 1) return '';
@@ -51,9 +52,10 @@ function productForm(product, orgs) {
         <div class="field">
           <label class="field__label" for="p-status">Status</label>
           <select class="select" id="p-status">
-            <option value="active" ${product?.status !== 'archived' ? 'selected' : ''}>Active</option>
-            <option value="archived" ${product?.status === 'archived' ? 'selected' : ''}>Archived</option>
+            <option value="active" ${product?.status !== 'archived' ? 'selected' : ''}>Available</option>
+            <option value="archived" ${product?.status === 'archived' ? 'selected' : ''}>Not Available</option>
           </select>
+          <span class="field__hint">Available products can be browsed and ordered. Not Available products are hidden from the student catalog; existing orders are kept.</span>
         </div>
       </div>
       <div class="field">
@@ -98,12 +100,15 @@ export async function adminMerchandisePage({ outlet }) {
   const state = { q: '', org: '', status: 'active', page: 1 };
   const searchParams = new URLSearchParams(location.search);
   state.q = searchParams.get('q') ?? '';
+  // Organization cards link here as /admin/merchandise?org=CODE; honour it.
+  // (This used to read only `q`, so the org filter silently did nothing.)
+  state.org = (searchParams.get('org') ?? '').toUpperCase();
 
   outlet.innerHTML = await adminLayout(`
     <div class="page-head">
       <div class="page-head__text">
         <h1>Merchandise management</h1>
-        <p class="page-head__sub">Create, edit, and archive products across all CICS organizations.</p>
+        <p class="page-head__sub">Create and edit products and control whether they are Available to students.</p>
       </div>
       <div class="page-head__actions">
         <button class="btn btn--primary" id="add-product">${iconSvg('plus')} Add product</button>
@@ -117,8 +122,8 @@ export async function adminMerchandisePage({ outlet }) {
       </div>
       <select class="select" id="prod-org"><option value="">All organizations</option></select>
       <select class="select" id="prod-status">
-        <option value="active">Active</option>
-        <option value="archived">Archived</option>
+        <option value="active">Available</option>
+        <option value="archived">Not Available</option>
         <option value="all">All</option>
       </select>
     </div>
@@ -138,8 +143,11 @@ export async function adminMerchandisePage({ outlet }) {
     // super-admin only. A regular admin still needs the codes to create a
     // product, so this must not hit /admin/organizations (403 for them).
     orgs = await api.get('/organizations');
-    outlet.querySelector('#prod-org').insertAdjacentHTML('beforeend',
+    const orgSelect = outlet.querySelector('#prod-org');
+    orgSelect.insertAdjacentHTML('beforeend',
       orgs.map((o) => `<option value="${esc(o.code)}">${esc(o.code)}</option>`).join(''));
+    // Reflect a ?org=CODE deep link (from an organization card) in the control.
+    if (state.org && [...orgSelect.options].some((o) => o.value === state.org)) orgSelect.value = state.org;
   } catch { /* non-fatal */ }
 
   const tableEl = outlet.querySelector('#prod-table');
@@ -184,11 +192,11 @@ export async function adminMerchandisePage({ outlet }) {
             <td>${esc(p.category)}</td>
             <td class="table__strong">${fmtMoney(p.price)}</td>
             <td><span class="badge ${p.stock === 0 ? 'badge--gray' : p.stock <= 10 ? 'badge--amber' : 'badge--green'}">${p.stock}</span></td>
-            <td><span class="badge ${p.status === 'active' ? 'badge--green' : 'badge--gray'}">${esc(p.status)}</span></td>
+            <td><span class="badge ${p.status === 'active' ? 'badge--green' : 'badge--gray'}">${esc(productStatusLabel(p.status))}</span></td>
             <td><div class="table__actions">
               <button class="btn btn--ghost btn--xs" data-edit="${p.id}">${iconSvg('edit')} Edit</button>
               ${p.status === 'active'
-                ? `<button class="btn btn--danger btn--xs" data-archive="${p.id}">${iconSvg('trash')} Archive</button>`
+                ? `<button class="btn btn--danger btn--xs" data-archive="${p.id}">${iconSvg('trash')} Mark Not Available</button>`
                 : ''}
             </div></td>
           </tr>`).join('')}
@@ -336,14 +344,14 @@ export async function adminMerchandisePage({ outlet }) {
     const archiveBtn = event.target.closest('[data-archive]');
     if (archiveBtn) {
       const ok = await confirmDialog({
-        title: 'Archive product?',
-        message: 'Archived products disappear from the student catalog. Existing orders keep their snapshot.',
-        confirmLabel: 'Archive', danger: true,
+        title: 'Mark as Not Available?',
+        message: 'The product disappears from the student catalog and can no longer be ordered. Existing orders keep their snapshot. You can make it Available again by editing it.',
+        confirmLabel: 'Mark Not Available', danger: true,
       });
       if (!ok) return;
       try {
         await api.delete(`/admin/products/${archiveBtn.dataset.archive}`);
-        toast('Product archived.', 'success');
+        toast('Product marked Not Available.', 'success');
         load();
       } catch (err) {
         toast(err.message, 'error');

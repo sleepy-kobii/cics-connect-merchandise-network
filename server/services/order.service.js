@@ -1,16 +1,10 @@
 import { db } from '../db/index.js';
 import { ApiError } from '../utils/ApiError.js';
 import { money } from './catalog.service.js';
+import { statusLabelOf } from './helpers.js';
 
-
-const STATUS_LABELS = {
-  processing: 'Processing',
-  ready_for_pickup: 'Ready for Pickup',
-  completed: 'Completed',
-  cancelled: 'Cancelled',
-};
-
-export function statusLabel(status) { return STATUS_LABELS[status] ?? status; }
+/** Display label for a stored order status (shared map in helpers.js). */
+export function statusLabel(status) { return statusLabelOf(status); }
 
 /** Current UTC timestamp in the dialect-neutral text format used by the schema. */
 function nowText() {
@@ -19,9 +13,9 @@ function nowText() {
 
 /** Human-readable note attached to each status transition in the timeline. */
 const STATUS_NOTES = {
-  processing: 'Order placed — being processed by the student organization.',
+  processing: 'Order placed — pending preparation by the student organization.',
   ready_for_pickup: 'Ready for pickup. Bring your student ID.',
-  completed: 'Picked up and completed at the counter.',
+  completed: 'Collected at the pickup counter.',
   cancelled: 'Order cancelled.',
 };
 
