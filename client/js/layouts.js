@@ -120,6 +120,10 @@ export async function adminLayout(contentMarkup, activeTitle = '') {
           </a>`).join('')}
       </nav>
       <div class="sidebar__foot">
+        <a class="sidebar__link" href="/" data-link title="Open the storefront (catalog, cart, my orders)">
+          ${iconSvg('store', 'sidebar__icon')}
+          <span>Storefront</span>
+        </a>
         <div class="sidebar__user">
           <span class="avatar">${esc(initials(user?.fullName))}</span>
           <span style="min-width:0">
@@ -161,6 +165,8 @@ export function roleLabel(role) {
 }
 
 /* --------------------------------------------------- shared interactions */
+let documentListenersWired = false;
+
 export function wireLayoutEvents(root, { isAdmin = false } = {}) {
   // User menu
   const userToggle = root.querySelector('#user-toggle');
@@ -187,28 +193,30 @@ export function wireLayoutEvents(root, { isAdmin = false } = {}) {
     });
   }
 
-  // Close on any outside click. Clicks inside a menu must be left alone: a
-  // document listener fires after the target's own handler only when that
-  // handler does not stop propagation, and re-opening state must not be torn
-  // down mid-interaction.
-  document.addEventListener('click', (event) => {
-    if (event.target.closest('.dropdown__menu')) return;
-    closeAllMenus();
-  });
+  // Close on any outside click. These document-level listeners are registered
+  // ONCE per page load, not on every render: `wireLayoutEvents` runs each time a
+  // page renders, and re-adding anonymous document listeners there leaked one
+  // click handler and one keydown handler per navigation.
+  if (!documentListenersWired) {
+    documentListenersWired = true;
+    document.addEventListener('click', (event) => {
+      if (event.target.closest('.dropdown__menu')) return;
+      closeAllMenus();
+    });
+    // Escape closes an open menu and returns focus to the button that opened it,
+    // so a keyboard user is never stranded in a panel that has visually gone
+    // away. Outside-click alone left Escape doing nothing here.
+    document.addEventListener('keydown', (event) => {
+      if (event.key !== 'Escape') return;
+      const menu = document.querySelector('.dropdown__menu');
+      if (!menu) return;
+      const opener = menu.closest('.dropdown')?.querySelector('[aria-haspopup="true"]');
+      closeAllMenus();
+      opener?.focus();
+    });
+  }
   root.addEventListener('click', (event) => {
     if (!event.target.closest('.dropdown')) closeAllMenus();
-  });
-
-  // Escape closes an open menu and returns focus to the button that opened it,
-  // so a keyboard user is never stranded in a panel that has visually gone
-  // away. Outside-click alone left Escape doing nothing here.
-  document.addEventListener('keydown', (event) => {
-    if (event.key !== 'Escape') return;
-    const menu = root.querySelector('.dropdown__menu');
-    if (!menu) return;
-    const opener = menu.closest('.dropdown')?.querySelector('[aria-haspopup="true"]');
-    closeAllMenus();
-    opener?.focus();
   });
 
   // Logout
@@ -238,12 +246,18 @@ function closeAllMenus() {
 }
 
 function openUserMenu(dropdown, isAdmin) {
+  // Staff keep a path back to the storefront from EITHER shell: the admin
+  // console menu offers Storefront + My Orders, and the storefront menu offers
+  // Admin Console. Neither side permanently replaces the other.
+  const isStaff = ['admin', 'super_admin'].includes(auth.user?.role);
   const menu = h(`<div class="dropdown__menu">
     <div class="dropdown__head">${esc(auth.user?.email ?? '')}</div>
-    ${isAdmin ? '' : '<a class="dropdown__item" href="/orders" data-link>My Orders</a>'}
-    ${isAdmin ? '<a class="dropdown__item" href="/admin/settings" data-link>Settings</a>' : ''}
-    ${!isAdmin && ['admin', 'super_admin'].includes(auth.user?.role)
-      ? '<a class="dropdown__item" href="/admin" data-link>Admin Console</a>' : ''}
+    ${isAdmin
+      ? (isStaff ? '<a class="dropdown__item" href="/" data-link>Storefront</a>' : '')
+        + '<a class="dropdown__item" href="/orders" data-link>My Orders</a>'
+        + '<a class="dropdown__item" href="/admin/settings" data-link>Settings</a>'
+      : '<a class="dropdown__item" href="/orders" data-link>My Orders</a>'
+        + (isStaff ? '<a class="dropdown__item" href="/admin" data-link>Admin Console</a>' : '')}
     <a class="dropdown__item" href="/account" data-link>Account & password</a>
     <button class="dropdown__item" id="menu-logout" style="color:var(--red-600)">Sign out</button>
   </div>`);

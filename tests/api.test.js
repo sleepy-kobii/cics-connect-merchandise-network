@@ -45,8 +45,17 @@ async function clearCart(token) {
   }
 }
 
-async function login(identifier) {
-  const r = await api('/api/auth/login', { method: 'POST', body: { identifier, password: PASSWORD } });
+// Every sign-in must declare the portal it is for (expectedRole). The seeded
+// staff accounts are listed here; every other seeded account is a student.
+const ROLE_OF = {
+  'ana.delacruz@cics.edu.ph': 'super_admin',
+  'carlos.mendez@cics.edu.ph': 'admin',
+  'marco.alvarez@cics.edu.ph': 'admin',
+};
+const roleFor = (identifier) => ROLE_OF[identifier] ?? 'student';
+
+async function login(identifier, expectedRole = roleFor(identifier)) {
+  const r = await api('/api/auth/login', { method: 'POST', body: { identifier, password: PASSWORD, expectedRole } });
   if (r.status !== 200) throw new Error(`login failed for ${identifier}: ${r.text.slice(0, 120)}`);
   return r.json.data.token;
 }
@@ -82,14 +91,28 @@ async function main() {
   check('unknown product returns 404', missing.status === 404);
 
   section('2. Authentication');
-  const badLogin = await api('/api/auth/login', { method: 'POST', body: { identifier: 'jamie.mendoza@cics.edu.ph', password: 'wrong' } });
+  const badLogin = await api('/api/auth/login', { method: 'POST', body: { identifier: 'jamie.mendoza@cics.edu.ph', password: 'wrong', expectedRole: 'student' } });
   check('wrong password returns 401', badLogin.status === 401);
 
-  const suspended = await api('/api/auth/login', { method: 'POST', body: { identifier: 'ferdinand.cruz@cics.edu.ph', password: PASSWORD } });
+  const suspended = await api('/api/auth/login', { method: 'POST', body: { identifier: 'ferdinand.cruz@cics.edu.ph', password: PASSWORD, expectedRole: 'student' } });
   check('suspended account blocked (403)', suspended.status === 403);
 
   const studentToken = await login('jamie.mendoza@cics.edu.ph');
   check('student login returns token', Boolean(studentToken));
+
+  // Portal separation (server-enforced): the selected login type must match the
+  // account's role, and a direct API call cannot skip the check by omitting it.
+  const wrongPortal1 = await api('/api/auth/login', { method: 'POST', body: { identifier: 'ana.delacruz@cics.edu.ph', password: PASSWORD, expectedRole: 'student' } });
+  check('superadmin via Student portal rejected (403 ROLE_MISMATCH)', wrongPortal1.status === 403 && wrongPortal1.json?.error?.code === 'ROLE_MISMATCH', `${wrongPortal1.status} ${wrongPortal1.json?.error?.code}`);
+  check('role mismatch issues no token', wrongPortal1.json?.data?.token === undefined);
+  const wrongPortal2 = await api('/api/auth/login', { method: 'POST', body: { identifier: 'jamie.mendoza@cics.edu.ph', password: PASSWORD, expectedRole: 'admin' } });
+  check('student via Admin portal rejected (403 ROLE_MISMATCH)', wrongPortal2.status === 403 && wrongPortal2.json?.error?.code === 'ROLE_MISMATCH', String(wrongPortal2.status));
+  const wrongPortal3 = await api('/api/auth/login', { method: 'POST', body: { identifier: 'carlos.mendez@cics.edu.ph', password: PASSWORD, expectedRole: 'super_admin' } });
+  check('admin via Superadmin portal rejected (403 ROLE_MISMATCH)', wrongPortal3.status === 403 && wrongPortal3.json?.error?.code === 'ROLE_MISMATCH', String(wrongPortal3.status));
+  const noPortal = await api('/api/auth/login', { method: 'POST', body: { identifier: 'jamie.mendoza@cics.edu.ph', password: PASSWORD } });
+  check('login without expectedRole rejected (422) — no API bypass', noPortal.status === 422 && Boolean(noPortal.json?.error?.fields?.expectedRole), String(noPortal.status));
+  const rightPortal = await api('/api/auth/login', { method: 'POST', body: { identifier: 'ana.delacruz@cics.edu.ph', password: PASSWORD, expectedRole: 'super_admin' } });
+  check('superadmin via Superadmin portal accepted (200)', rightPortal.status === 200 && rightPortal.json?.data?.user?.role === 'super_admin', String(rightPortal.status));
   // A cart left over from a previous run would make the checkout section fail
   // with a cross-organization conflict, so start from a known-empty cart.
   await clearCart(studentToken);
@@ -105,7 +128,7 @@ async function main() {
     },
   });
   check('student self-registration works (201)', signup.status === 201, JSON.stringify(signup.json?.error ?? ''));
-  const byStudentId = await api('/api/auth/login', { method: 'POST', body: { identifier: `2025-${unique}`, password: PASSWORD } });
+  const byStudentId = await api('/api/auth/login', { method: 'POST', body: { identifier: `2025-${unique}`, password: PASSWORD, expectedRole: 'student' } });
   check('login with student ID works', byStudentId.status === 200, JSON.stringify(byStudentId.json?.error ?? ''));
 
   const me = await api('/api/auth/me', { token: studentToken });
@@ -366,7 +389,7 @@ async function main() {
   const suspendTarget = (await api(`/api/admin/users?q=test.student.${unique}`, { token: superToken })).json.data.items[0];
   const suspended2 = await api(`/api/admin/users/${suspendTarget.id}`, { method: 'PATCH', token: superToken, body: { status: 'suspended' } });
   check('suspend user 200', suspended2.status === 200);
-  const blockedAfterSuspend = await api('/api/auth/login', { method: 'POST', body: { identifier: suspendTarget.email, password: PASSWORD } });
+  const blockedAfterSuspend = await api('/api/auth/login', { method: 'POST', body: { identifier: suspendTarget.email, password: PASSWORD, expectedRole: 'student' } });
   check('suspended user cannot log in (403)', blockedAfterSuspend.status === 403);
 
   const suspendSuperAdmin = await api('/api/admin/users/12', { method: 'PATCH', token: superToken, body: { status: 'suspended' } });
@@ -469,7 +492,7 @@ async function main() {
   const badRoute = await api('/api/does-not-exist');
   check('unknown API route returns 404 JSON', badRoute.status === 404 && badRoute.json?.success === false);
 
-  const unknownUser = await api('/api/auth/login', { method: 'POST', body: { identifier: 'nobody@cics.edu.ph', password: 'whatever' } });
+  const unknownUser = await api('/api/auth/login', { method: 'POST', body: { identifier: 'nobody@cics.edu.ph', password: 'whatever', expectedRole: 'student' } });
   check('unknown user returns 401 (no enumeration)', unknownUser.status === 401);
 
   section('14. Logout invalidates the session');

@@ -42,11 +42,20 @@ if (!DB_URL.startsWith('postgres')) {
 const pool = new pg.Pool({ connectionString: DB_URL, max: 4 });
 const q = async (sql, params = []) => (await pool.query(sql, params)).rows;
 
+// Every sign-in must declare the portal it is for (expectedRole). The seeded
+// staff accounts are listed here; every other seeded account is a student.
+const ROLE_OF = {
+  'ana.delacruz@cics.edu.ph': 'super_admin',
+  'carlos.mendez@cics.edu.ph': 'admin',
+  'marco.alvarez@cics.edu.ph': 'admin',
+};
+const roleFor = (identifier) => ROLE_OF[identifier] ?? 'student';
+
 async function login(identifier) {
   const res = await fetch(`${BASE}/api/auth/login`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ identifier, password: PASSWORD }),
+    body: JSON.stringify({ identifier, password: PASSWORD, expectedRole: roleFor(identifier) }),
   });
   const json = await res.json();
   if (!json.success) throw new Error(`login failed for ${identifier}: ${JSON.stringify(json.error)}`);

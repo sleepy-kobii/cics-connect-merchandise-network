@@ -10,10 +10,19 @@ const ADMIN_ROUTES = ['/admin', '/admin/merchandise', '/admin/orders', '/admin/o
   '/admin/network/topology', '/admin/network/incidents', '/admin/reports', '/admin/users', '/admin/settings'];
 const STUDENT_ROUTES = ['/', '/catalog', '/orders', '/organizations', '/cart', '/account'];
 
+// Every sign-in must declare the portal it is for (expectedRole). The seeded
+// staff accounts are listed here; every other seeded account is a student.
+const ROLE_OF = {
+  'ana.delacruz@cics.edu.ph': 'super_admin',
+  'carlos.mendez@cics.edu.ph': 'admin',
+  'marco.alvarez@cics.edu.ph': 'admin',
+};
+const roleFor = (identifier) => ROLE_OF[identifier] ?? 'student';
+
 async function login(page, identifier) {
   await page.goto(`${BASE}/login`);
   const auth = await (await fetch(`${BASE}/api/auth/login`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ identifier, password: 'CicsConnect2024!' }) })).json();
+    body: JSON.stringify({ identifier, password: 'CicsConnect2024!', expectedRole: ROLE_OF[identifier] ?? 'student' }) })).json();
   await page.evaluate(([t, u]) => { localStorage.setItem('cics.token', t); localStorage.setItem('cics.user', JSON.stringify(u)); },
     [auth.data.token, auth.data.user]);
   return auth.data.token;

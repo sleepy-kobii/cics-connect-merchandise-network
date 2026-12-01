@@ -184,7 +184,7 @@ async function main() {
     check('GET /api/home requires auth (401)', homepageAnon.status === 401, `got ${homepageAnon.status}`);
 
     const loginEmpty = await api('/api/auth/login', {
-      method: 'POST', body: { identifier: 'nobody@cics.edu.ph', password: 'whatever123' },
+      method: 'POST', body: { identifier: 'nobody@cics.edu.ph', password: 'whatever123', expectedRole: 'student' },
     });
     check('login on empty database fails cleanly (401)', loginEmpty.status === 401);
 
@@ -263,7 +263,7 @@ async function main() {
 
     section('8. The created account actually works');
     const login = await api('/api/auth/login', {
-      method: 'POST', body: { identifier: ADMIN.email, password: ADMIN.password },
+      method: 'POST', body: { identifier: ADMIN.email, password: ADMIN.password, expectedRole: 'super_admin' },
     });
     check('created superadmin can log in (200)', login.status === 200, `got ${login.status}`);
     const token = login.json?.data?.token;

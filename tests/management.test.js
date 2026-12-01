@@ -43,9 +43,18 @@ async function binary(path, { token, contentType, body }) {
   return { status: response.status, json: await response.json().catch(() => null) };
 }
 
-async function login(identifier) {
+// Every sign-in must declare the portal it is for (expectedRole). The seeded
+// staff accounts are listed here; every other seeded account is a student.
+const ROLE_OF = {
+  'ana.delacruz@cics.edu.ph': 'super_admin',
+  'carlos.mendez@cics.edu.ph': 'admin',
+  'marco.alvarez@cics.edu.ph': 'admin',
+};
+const roleFor = (identifier) => ROLE_OF[identifier] ?? 'student';
+
+async function login(identifier, expectedRole = roleFor(identifier)) {
   const result = await api('/api/auth/login', {
-    method: 'POST', body: { identifier, password: PASSWORD },
+    method: 'POST', body: { identifier, password: PASSWORD, expectedRole },
   });
   if (result.status !== 200) throw new Error(`login failed for ${identifier}`);
   return result.json.data.token;

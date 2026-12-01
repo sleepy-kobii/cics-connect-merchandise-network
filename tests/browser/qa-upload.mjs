@@ -80,7 +80,7 @@ check('saved product no longer has an image URL', !cleared?.imageUrl, JSON.strin
 
 // clean up the test product
 if (cleared?.id) {
-  const t = await (await fetch(`${BASE}/api/auth/login`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ identifier: 'ana.delacruz@cics.edu.ph', password: 'CicsConnect2024!' }) })).json();
+  const t = await (await fetch(`${BASE}/api/auth/login`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ identifier: 'ana.delacruz@cics.edu.ph', password: 'CicsConnect2024!', expectedRole: 'super_admin' }) })).json();
   await fetch(`${BASE}/api/admin/products/${cleared.id}`, { method: 'DELETE', headers: { Authorization: `Bearer ${t.data.token}` } });
   console.log('  cleaned up the QA product (archived)');
 }

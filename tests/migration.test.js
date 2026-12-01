@@ -58,8 +58,17 @@ async function clearCart(token) {
   }
 }
 
-async function login(identifier) {
-  const r = await api('/api/auth/login', { method: 'POST', body: { identifier, password: PASSWORD } });
+// Every sign-in must declare the portal it is for (expectedRole). The seeded
+// staff accounts are listed here; every other seeded account is a student.
+const ROLE_OF = {
+  'ana.delacruz@cics.edu.ph': 'super_admin',
+  'carlos.mendez@cics.edu.ph': 'admin',
+  'marco.alvarez@cics.edu.ph': 'admin',
+};
+const roleFor = (identifier) => ROLE_OF[identifier] ?? 'student';
+
+async function login(identifier, expectedRole = roleFor(identifier)) {
+  const r = await api('/api/auth/login', { method: 'POST', body: { identifier, password: PASSWORD, expectedRole } });
   if (r.status !== 200) throw new Error(`login failed for ${identifier}: ${r.text.slice(0, 160)}`);
   return r.json.data.token;
 }

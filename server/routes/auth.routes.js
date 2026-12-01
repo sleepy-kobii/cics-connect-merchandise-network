@@ -19,9 +19,14 @@ const loginLimiter = rateLimit({
 });
 
 router.post('/login', loginLimiter, asyncHandler(async (req, res) => {
+  // `expectedRole` is the portal the user signed in through (the Student /
+  // Admin / Superadmin selector). It is REQUIRED so that a direct API call can
+  // never skip the role check by omitting it; the service rejects a mismatch
+  // with 403 ROLE_MISMATCH after — and only after — the password is verified.
   const body = validate(req.body, {
     identifier: { type: 'string', required: true, maxLength: 120 },
     password: { type: 'string', required: true, maxLength: 200 },
+    expectedRole: { type: 'enum', required: true, values: ['student', 'admin', 'super_admin'] },
   });
   ok(res, await authService.login(body));
 }));

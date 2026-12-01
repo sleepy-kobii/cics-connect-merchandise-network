@@ -1,7 +1,7 @@
 const BASE = process.env.BASE_URL || 'http://localhost:3000';
 const tok = async () => (await (await fetch(`${BASE}/api/auth/login`, {
   method: 'POST', headers: { 'Content-Type': 'application/json' },
-  body: JSON.stringify({ identifier: 'jamie.mendoza@cics.edu.ph', password: 'CicsConnect2024!' }),
+  body: JSON.stringify({ identifier: 'jamie.mendoza@cics.edu.ph', password: 'CicsConnect2024!', expectedRole: 'student' }),
 })).json()).data.token;
 const auth = (t) => ({ Authorization: `Bearer ${t}` });
 const get = async (p, t) => (await fetch(`${BASE}${p}`, { headers: auth(t) })).json();
