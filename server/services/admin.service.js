@@ -556,7 +556,8 @@ const USER_SORTS = {
 };
 
 export async function listUsers({ q, role, orgCode, status, page = 1, limit = 20, sort = 'id', dir = 'asc' }) {
-  const orderBy = `${USER_SORTS[sort] ?? USER_SORTS.id} ${String(dir).toLowerCase() === 'desc' ? 'DESC' : 'ASC'}`;
+  const direction = String(dir).toLowerCase() === 'desc' ? 'DESC' : 'ASC';
+  const orderBy = `${USER_SORTS[sort] ?? USER_SORTS.id} ${direction}${sort === 'created' ? `, u.id ${direction}` : ''}`;
   const where = ['1=1'];
   const params = [];
   if (q) { where.push('(u.first_name ILIKE ? ESCAPE \'\\\' OR u.last_name ILIKE ? ESCAPE \'\\\' OR u.email ILIKE ? ESCAPE \'\\\' OR u.user_code ILIKE ? ESCAPE \'\\\')'); params.push(likeTerm(q), likeTerm(q), likeTerm(q), likeTerm(q)); }

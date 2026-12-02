@@ -1,17 +1,22 @@
 #!/usr/bin/env node
 /**
- * Regression suite for the final-production fixes.
- *
- * Runs against a live server like api.test.js (BASE_URL), on a SEEDED database.
- * It registers its own student so it does not depend on — or disturb — other
- * suites' accounts, and every section asserts a behaviour that was broken or
- * missing before this release.
- *
- *   BASE_URL=http://localhost:3000 node tests/regression.test.js
+ * Isolated regression suite. It provisions a temporary SQLite database,
+ * installs only the catalogue, and starts a disposable local server.
  */
-const BASE = process.env.BASE_URL || 'http://localhost:3000';
+import { spawn } from 'node:child_process';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createServer } from 'node:net';
+import Database from 'better-sqlite3';
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
+let BASE;
 const PASSWORD = 'CicsConnect2024!';
-const unique = Date.now().toString().slice(-6);
+const SETUP_PASSWORD = 'RegressionSetup#2026!';
+const SETUP_TOKEN = 'regression-test-token-0123456789';
+const unique = `${Date.now().toString().slice(-6)}${String(Math.floor(Math.random() * 1000)).padStart(3, '0')}`;
 
 let passed = 0, failed = 0;
 const check = (name, cond, detail = '') => {
@@ -19,6 +24,89 @@ const check = (name, cond, detail = '') => {
   else { failed++; console.log(`  FAIL  ${name} ${detail}`); }
 };
 const section = (t) => console.log(`\n${t}`);
+
+function childEnv(extra = {}) {
+  return {
+    PATH: process.env.PATH,
+    SystemRoot: process.env.SystemRoot,
+    TEMP: process.env.TEMP,
+    TMP: process.env.TMP,
+    NODE_ENV: 'test',
+    DATABASE_URL: '',
+    DB_AUTO_MIGRATE: 'true',
+    ...extra,
+  };
+}
+
+function runNode(args, env) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, args, {
+      cwd: ROOT,
+      env: childEnv(env),
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let output = '';
+    child.stdout.on('data', (data) => { output += data; });
+    child.stderr.on('data', (data) => { output += data; });
+    child.on('error', reject);
+    child.on('exit', (code) => resolve({ code, output }));
+  });
+}
+
+async function availablePort() {
+  const listener = createServer();
+  await new Promise((resolve, reject) => {
+    listener.once('error', reject);
+    listener.listen(0, '127.0.0.1', resolve);
+  });
+  const { port } = listener.address();
+  await new Promise((resolve, reject) => listener.close((err) => err ? reject(err) : resolve()));
+  return port;
+}
+
+async function waitForServer(base, timeoutMs = 30000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      const response = await fetch(`${base}/api/health`);
+      if (response.ok) return true;
+    } catch { /* server is still starting */ }
+    await new Promise((resolve) => setTimeout(resolve, 250));
+  }
+  return false;
+}
+
+async function startServer(dbPath, port) {
+  const base = `http://127.0.0.1:${port}`;
+  const child = spawn(process.execPath, [join(ROOT, 'server', 'index.js')], {
+    cwd: ROOT,
+    env: childEnv({
+      DB_PATH: dbPath,
+      PORT: String(port),
+      HOST: '127.0.0.1',
+      SETUP_TOKEN,
+      SETUP_EMAIL: `regression.superadmin.${unique}@cics.edu.ph`,
+    }),
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let output = '';
+  child.stdout.on('data', (data) => { output += data; });
+  child.stderr.on('data', (data) => { output += data; });
+  const up = await waitForServer(base);
+  return {
+    base,
+    up,
+    output: () => output,
+    stop: () => new Promise((resolve) => {
+      if (child.exitCode !== null) return resolve();
+      child.once('exit', resolve);
+      child.kill('SIGTERM');
+      setTimeout(() => {
+        if (child.exitCode === null) child.kill('SIGKILL');
+      }, 4000).unref();
+    }),
+  };
+}
 
 async function api(path, { method = 'GET', body, token } = {}) {
   const res = await fetch(`${BASE}${path}`, {
@@ -30,20 +118,137 @@ async function api(path, { method = 'GET', body, token } = {}) {
   let json = null; try { json = JSON.parse(text); } catch { /* non-JSON */ }
   return { status: res.status, json, text };
 }
+
 async function login(identifier, expectedRole) {
   const r = await api('/api/auth/login', { method: 'POST', body: { identifier, password: PASSWORD, expectedRole } });
   if (r.status !== 200) throw new Error(`login failed for ${identifier}: ${r.text.slice(0, 120)}`);
   return r.json.data.token;
 }
 
-const superToken = await login('ana.delacruz@cics.edu.ph', 'super_admin');
-const scopedAdminToken = await login('marco.alvarez@cics.edu.ph', 'admin'); // INTESS-scoped
+function createNetworkFixtures(dbPath) {
+  const database = new Database(dbPath);
+  database.pragma('foreign_keys = ON');
+  try {
+    const insertVlan = database.prepare(
+      'INSERT INTO vlans (vlan_id, name, subnet, location) VALUES (?, ?, ?, ?)',
+    );
+    for (const vlanId of [10, 20, 30, 40]) {
+      insertVlan.run(vlanId, `Regression VLAN ${vlanId}`, `10.${vlanId}.0.0/24`, 'Regression Lab');
+    }
 
-// A dedicated student keeps this suite independent of the others.
-const student = { firstName: 'Reg', lastName: 'Ression', studentId: `2099-${unique}`, email: `regression.${unique}@cics.edu.ph`, password: PASSWORD };
-const signup = await api('/api/auth/register', { method: 'POST', body: student });
-check('student registered for the suite', signup.status === 201, String(signup.status));
-const studentToken = await login(student.email, 'student');
+    const vlanDbId = (vlanId) => database.prepare('SELECT id FROM vlans WHERE vlan_id = ?').get(vlanId).id;
+    const vlanIds = [10, 20, 30, 40].map(vlanDbId);
+    const deviceNames = [
+      ['RTR-REG-CORE', 'Regression Core Router', 'router', 'online', vlanIds[0]],
+      ['SW-REG-DIST', 'Regression Distribution Switch', 'switch', 'online', vlanIds[0]],
+      ['SW-REG-LAB', 'Regression Lab Switch', 'switch', 'online', vlanIds[1]],
+      ['AP-REG-LAB', 'Regression Lab Access Point', 'access_point', 'online', vlanIds[2]],
+      ['SRV-REG-01', 'Regression Server', 'server', 'online', vlanIds[3]],
+      ['SW-REG-OFFLINE', 'Regression Offline Switch', 'switch', 'offline', vlanIds[1]],
+    ].map(([hostname, deviceName, type, status, vlanId]) => [
+      `${hostname}-${unique.slice(-6)}`, deviceName, type, status, vlanId,
+    ]);
+    const insertDevice = database.prepare(`
+      INSERT INTO devices (hostname, device_name, device_type, vlan_id, location, status)
+      VALUES (?, ?, ?, ?, 'Regression Lab', ?)
+    `);
+    for (const [hostname, deviceName, type, status, vlanId] of deviceNames) {
+      insertDevice.run(hostname, deviceName, type, vlanId, status);
+    }
+
+    const deviceId = (hostname) => database.prepare('SELECT id FROM devices WHERE hostname = ?').get(hostname).id;
+    const deviceIds = deviceNames.map(([hostname]) => deviceId(hostname));
+    const insertLink = database.prepare(
+      "INSERT INTO network_links (parent_device_id, child_device_id, source) VALUES (?, ?, 'manual')",
+    );
+    for (let index = 1; index < deviceIds.length; index += 1) {
+      insertLink.run(deviceIds[index - 1], deviceIds[index]);
+    }
+
+    const insertIp = database.prepare(`
+      INSERT INTO ip_addresses (ip_address, vlan_id, mac_address, location, status)
+      VALUES (?, ?, ?, 'Regression Lab', 'available')
+    `);
+    for (const [index, vlanId] of vlanIds.entries()) {
+      insertIp.run(`10.77.${index}.10`, vlanId, `02:77:00:00:00:${String(index + 1).padStart(2, '0')}`);
+    }
+
+    return {
+      devices: deviceNames.map(([hostname]) => ({ hostname, id: deviceId(hostname) })),
+      offlineHostname: deviceNames[5][0],
+    };
+  } finally {
+    database.close();
+  }
+}
+
+async function main() {
+  const scratchDir = mkdtempSync(join(tmpdir(), 'cics-regression-'));
+  const dbPath = join(scratchDir, 'regression.sqlite');
+  const dbEnv = { DB_PATH: dbPath };
+  const setupEmail = `regression.superadmin.${unique}@cics.edu.ph`;
+  let server = null;
+  try {
+    const migrated = await runNode(['database/migrate.js'], dbEnv);
+    if (migrated.code !== 0) throw new Error(`SQLite migration failed:\n${migrated.output.slice(-1000)}`);
+
+    const seeded = await runNode(['database/seed-catalog.js'], dbEnv);
+    if (seeded.code !== 0) throw new Error(`Catalogue seed failed:\n${seeded.output.slice(-1000)}`);
+
+    const port = await availablePort();
+    server = await startServer(dbPath, port);
+    if (!server.up) throw new Error(`Temporary server did not become healthy:\n${server.output().slice(-1000)}`);
+    BASE = server.base;
+
+    const setup = await api('/api/setup/superadmin', {
+      method: 'POST',
+      body: {
+        firstName: 'Regression',
+        lastName: 'Superadmin',
+        email: setupEmail,
+        password: SETUP_PASSWORD,
+        token: SETUP_TOKEN,
+      },
+    });
+    if (setup.status !== 201) throw new Error(`Temporary superadmin setup failed: ${setup.status} ${setup.text.slice(0, 160)}`);
+    const superToken = setup.json.data.token;
+
+    const scopedAdminEmail = `regression.scoped.${unique}@cics.edu.ph`;
+    const scopedAdmin = await api('/api/admin/users', {
+      method: 'POST', token: superToken,
+      body: {
+        firstName: 'Regression', lastName: 'Scoped Admin', email: scopedAdminEmail,
+        password: PASSWORD, role: 'admin', organizationCode: 'INTESS', status: 'active',
+      },
+    });
+    if (scopedAdmin.status !== 201) throw new Error(`Temporary scoped administrator creation failed: ${scopedAdmin.status} ${scopedAdmin.text.slice(0, 160)}`);
+    const scopedAdminToken = await login(scopedAdminEmail, 'admin');
+
+    const technicianEmail = `regression.technician.${unique}@cics.edu.ph`;
+    const technician = await api('/api/admin/users', {
+      method: 'POST', token: superToken,
+      body: {
+        firstName: 'Regression', lastName: 'Technician', email: technicianEmail,
+        password: PASSWORD, role: 'admin', organizationCode: 'INTESS', status: 'active',
+      },
+    });
+    if (technician.status !== 201) throw new Error(`Temporary technician creation failed: ${technician.status} ${technician.text.slice(0, 160)}`);
+
+    const student = {
+      firstName: 'Reg', lastName: 'Ression', studentId: `2099-${unique.slice(-10)}`,
+      email: `regression.${unique}@cics.edu.ph`, password: PASSWORD,
+    };
+    const signup = await api('/api/auth/register', { method: 'POST', body: student });
+    check('student registered for the suite', signup.status === 201, String(signup.status));
+    const studentToken = await login(student.email, 'student');
+
+    const networkFixture = createNetworkFixtures(dbPath);
+    const networkDevices = (await api('/api/admin/devices?limit=50', { token: superToken })).json.data;
+    const basePickup = await api('/api/admin/pickup-locations', {
+      method: 'POST', token: superToken,
+      body: { name: `Regression Pickup ${unique}`, building: 'CICS', status: 'active' },
+    });
+    if (basePickup.status !== 201) throw new Error(`Temporary pickup location creation failed: ${basePickup.status} ${basePickup.text.slice(0, 160)}`);
 
 /* -------------------------------------------------------------------------- */
 section('1. Mixed-organization checkout -> one order per organization, atomically');
@@ -52,7 +257,7 @@ const prods = (await api('/api/products?limit=100')).json.data;
 const byOrg = new Map();
 for (const p of prods) if (!byOrg.has(p.organization.code)) byOrg.set(p.organization.code, p);
 const orgCodes = [...byOrg.keys()];
-check('seeded catalogue spans several organizations', orgCodes.length >= 2, orgCodes.join(','));
+check('catalogue spans several organizations', orgCodes.length >= 2, orgCodes.join(','));
 // INTESS is the scoped admin's organization; make sure one of the orders is theirs.
 const chosen = orgCodes.includes('INTESS') ? ['INTESS', orgCodes.find((c) => c !== 'INTESS')] : orgCodes.slice(0, 2);
 
@@ -357,7 +562,7 @@ check('organizations endpoint exposes code, name and accentColor for the section
 section('5. Network registry: VLAN preservation, VLANs, topology links, IP addresses');
 { // block scope: section-local names must not clash with earlier sections
 const vlans = (await api('/api/admin/network/vlans', { token: superToken })).json.data;
-check('VLAN registry lists the seeded VLANs with usage counts', vlans.length >= 4 && vlans.every((v) => Number.isInteger(v.vlanId) && Number.isInteger(v.deviceCount)), JSON.stringify(vlans.map((v) => [v.vlanId, v.deviceCount, v.ipCount])));
+check('VLAN registry lists the temporary VLANs with usage counts', vlans.length >= 4 && [10, 20, 30, 40].every((id) => vlans.some((v) => v.vlanId === id)) && vlans.every((v) => Number.isInteger(v.vlanId) && Number.isInteger(v.deviceCount)), JSON.stringify(vlans.map((v) => [v.vlanId, v.deviceCount, v.ipCount])));
 check('students cannot read the VLAN registry (403)', (await api('/api/admin/network/vlans', { token: studentToken })).status === 403);
 
 const vlanNumber = 50 + (Number(unique.slice(-2)) % 50);
@@ -371,7 +576,7 @@ check('VLAN can be renamed (200)', renamed.status === 200 && renamed.json.data.n
 // Device edit must preserve the VLAN unless it is explicitly changed (audit B3).
 const devices = (await api('/api/admin/devices?limit=50', { token: superToken })).json.data;
 const withVlan = devices.find((d) => d.vlanId !== null);
-check('a seeded device has a VLAN to test with', Boolean(withVlan), JSON.stringify(devices.map((d) => [d.hostname, d.vlanId])));
+check('a temporary device has a VLAN to test with', Boolean(withVlan), JSON.stringify(devices.map((d) => [d.hostname, d.vlanId])));
 const nameOnly = await api(`/api/admin/devices/${withVlan.id}`, { method: 'PATCH', token: superToken, body: { deviceName: `${withVlan.deviceName} (checked)` } });
 check('editing only the name keeps the VLAN', nameOnly.status === 200 && nameOnly.json.data.vlanId === withVlan.vlanId, JSON.stringify({ before: withVlan.vlanId, after: nameOnly.json?.data?.vlanId }));
 const cleared = await api(`/api/admin/devices/${withVlan.id}`, { method: 'PATCH', token: superToken, body: { vlanId: null } });
@@ -387,11 +592,11 @@ const tempDevice = await api('/api/admin/devices', { method: 'POST', token: supe
 check('device created on the new VLAN (201)', tempDevice.status === 201 && tempDevice.json.data.vlanId === vlanNumber, tempDevice.text.slice(0, 120));
 check('the new VLAN reports one device', (await api('/api/admin/network/vlans', { token: superToken })).json.data.find((v) => v.vlanId === vlanNumber).deviceCount === 1);
 check('deleting a VLAN in use -> 409', (await api(`/api/admin/network/vlans/${vlan50.json.data.id}`, { method: 'DELETE', token: superToken })).status === 409);
-check('deleting VLAN 10 (in use by seeded devices) -> 409', (await api(`/api/admin/network/vlans/${vlans.find((v) => v.vlanId === 10).id}`, { method: 'DELETE', token: superToken })).status === 409);
+check('deleting VLAN 10 (in use by temporary devices) -> 409', (await api(`/api/admin/network/vlans/${vlans.find((v) => v.vlanId === 10).id}`, { method: 'DELETE', token: superToken })).status === 409);
 
 // Topology links
 const links0 = (await api('/api/admin/network/links', { token: superToken })).json.data;
-check('seeded topology links are listed with hostnames and source', links0.length >= 5 && links0.every((l) => l.parentHostname && l.source === 'manual'), `${links0.length} links`);
+check('temporary topology links are listed with hostnames and source', links0.length >= 5 && links0.every((l) => l.parentHostname && l.source === 'manual'), `${links0.length} links`);
 const tempId = tempDevice.json.data.id;
 const selfLink = await api('/api/admin/network/links', { method: 'POST', token: superToken, body: { parentDeviceId: tempId, childDeviceId: tempId } });
 check('self-link -> 422', selfLink.status === 422, String(selfLink.status));
@@ -402,10 +607,10 @@ const firstLink = await api('/api/admin/network/links', { method: 'POST', token:
 check('new device linked under a core device (201)', firstLink.status === 201 && firstLink.json.data.child === tempId && firstLink.json.data.source === 'manual', firstLink.text.slice(0, 120));
 const selfUplink = await api(`/api/admin/network/links/${firstLink.json.data.id}`, { method: 'PATCH', token: superToken, body: { parentDeviceId: tempId } });
 check('reparenting a link onto its own child -> 422', selfUplink.status === 422, String(selfUplink.status));
-// Loop: with a seeded chain X -> Y -> Z (A: parent X child Y; B: parent Y child Z),
+// Loop: with a temporary chain X -> Y -> Z (A: parent X child Y; B: parent Y child Z),
 // pointing A's parent at Z would make X hang under its own grandchild.
 const linkA = links0.find((a) => links0.some((b) => b.parent === a.child && b.child !== a.parent));
-check('a two-hop chain exists in the seed to test loop detection', Boolean(linkA));
+check('a two-hop chain exists in the fixture to test loop detection', Boolean(linkA));
 const linkB = links0.find((b) => b.parent === linkA.child);
 const loop = await api(`/api/admin/network/links/${linkA.id}`, { method: 'PATCH', token: superToken, body: { parentDeviceId: linkB.child } });
 check('reparenting a node under its own descendant -> 409 (loop)', loop.status === 409, `${loop.status} ${loop.text.slice(0, 100)}`);
@@ -444,18 +649,18 @@ check('removed address is gone (404 on second delete)', (await api(`/api/admin/i
 
 /* -------------------------------------------------------------------------- */
 section('6. Incidents: timeline, technician assignment, resolution notes, alert-sourced incidents, exports');
-const offlineDevice = devices.find((d) => d.status === 'offline');
+const offlineDevice = networkDevices.find((d) => d.hostname === networkFixture.offlineHostname && d.status === 'offline');
 const inc = await api('/api/admin/incidents', { method: 'POST', token: superToken, body: { title: `Regression incident ${unique}`, description: 'Created by the regression suite', deviceId: offlineDevice.id, severity: 'high' } });
 check('incident created (201)', inc.status === 201, inc.text.slice(0, 120));
 const incDetail0 = (await api(`/api/admin/incidents/${inc.json.data.id}`, { token: superToken })).json.data;
 check('detail exposes description, device, assignee and a created event', incDetail0.description.startsWith('Created by') && incDetail0.device === offlineDevice.hostname && incDetail0.events.length === 1 && incDetail0.events[0].type === 'created', JSON.stringify(incDetail0.events));
-const carlos = (await api('/api/admin/users?role=admin&limit=50', { token: superToken })).json.data.items.find((u) => u.email.startsWith('carlos.'));
+const technician = (await api(`/api/admin/users?q=${encodeURIComponent(technicianEmail)}&role=admin&limit=50`, { token: superToken })).json.data.items.find((u) => u.email === technicianEmail);
 const edited = await api(`/api/admin/incidents/${inc.json.data.id}`, { method: 'PATCH', token: superToken, body: { severity: 'critical', title: `Regression incident ${unique} (escalated)` } });
 check('open incident details can be edited (200) and logged as a note', edited.status === 200 && edited.json.data.severity === 'critical' && edited.json.data.events.some((e) => e.type === 'note' && /severity/.test(e.note)), JSON.stringify(edited.json?.data?.events?.map((e) => e.type)));
-const ack = await api(`/api/admin/incidents/${inc.json.data.id}/status`, { method: 'PATCH', token: superToken, body: { status: 'acknowledged', assigneeId: carlos.id } });
-check('acknowledge with an explicit technician (200)', ack.status === 200 && ack.json.data.assigneeId === carlos.id, ack.text.slice(0, 120));
+const ack = await api(`/api/admin/incidents/${inc.json.data.id}/status`, { method: 'PATCH', token: superToken, body: { status: 'acknowledged', assigneeId: technician.id } });
+check('acknowledge with an explicit technician (200)', ack.status === 200 && ack.json.data.assigneeId === technician.id, ack.text.slice(0, 120));
 const incDetail1 = (await api(`/api/admin/incidents/${inc.json.data.id}`, { token: superToken })).json.data;
-check('assignee recorded and timeline shows reassignment + acknowledgement', incDetail1.assignee === carlos.fullName && incDetail1.events.map((e) => e.type).join(',') === 'created,note,assignee_changed,acknowledged', JSON.stringify(incDetail1.events.map((e) => e.type)));
+check('assignee recorded and timeline shows reassignment + acknowledgement', incDetail1.assignee === technician.fullName && incDetail1.events.map((e) => e.type).join(',') === 'created,note,assignee_changed,acknowledged', JSON.stringify(incDetail1.events.map((e) => e.type)));
 const badTech = await api(`/api/admin/incidents/${inc.json.data.id}/status`, { method: 'PATCH', token: superToken, body: { status: 'resolved', assigneeId: student.json?.id ?? 0 } });
 check('a student cannot be assigned as technician (422)', badTech.status === 422 || badTech.status === 409, `${badTech.status}`);
 const resolved = await api(`/api/admin/incidents/${inc.json.data.id}/status`, { method: 'PATCH', token: superToken, body: { status: 'resolved', notes: 'Power cable reseated; device back online.' } });
@@ -534,7 +739,7 @@ const logs = (await api('/api/admin/activity-logs?limit=100', { token: superToke
 check('administrative actions are recorded', logs.data.length >= 10 && logs.meta.total >= 10, `${logs.data.length} rows`);
 const actions = new Set(logs.data.map((l) => l.action));
 check('recorded actions include users, incidents, VLANs, links, devices and IPs', ['user.create', 'user.reset_password', 'incident.create', 'incident.resolved', 'vlan.create', 'vlan.delete', 'link.create', 'link.delete', 'device.create', 'device.delete', 'ip.update', 'ip.delete'].every((a) => actions.has(a)), JSON.stringify([...actions]));
-check('entries name the acting administrator', logs.data.every((l) => l.actor || l.actorEmail) && logs.data.some((l) => l.actorEmail === 'ana.delacruz@cics.edu.ph'), JSON.stringify([...new Set(logs.data.map((l) => l.actor))]));
+check('entries name the acting administrator', logs.data.every((l) => l.actor || l.actorEmail) && logs.data.some((l) => l.actorEmail === setupEmail), JSON.stringify([...new Set(logs.data.map((l) => l.actor))]));
 check('entries never contain password material', !logs.data.some((l) => /pass|hash|token/i.test(JSON.stringify(l.meta))));
 const filtered = (await api('/api/admin/activity-logs?action=incident.create&limit=50', { token: superToken })).json;
 check('filtering by action returns only that action', filtered.data.length >= 2 && filtered.data.every((l) => l.action === 'incident.create'));
@@ -545,5 +750,15 @@ check('upload limit is advertised as 4.5 MB (Vercel body limit)', storage && Mat
 
 } // end network/users/activity block
 
-console.log(`\nRESULT: ${passed} passed, ${failed} failed`);
-process.exit(failed ? 1 : 0);
+    console.log(`\nRESULT: ${passed} passed, ${failed} failed`);
+    process.exitCode = failed ? 1 : 0;
+  } catch (error) {
+    console.error('Test run crashed:', error);
+    process.exitCode = 1;
+  } finally {
+    if (server) await server.stop();
+    rmSync(scratchDir, { recursive: true, force: true });
+  }
+}
+
+main();
