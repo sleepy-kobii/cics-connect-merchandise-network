@@ -44,33 +44,46 @@ export async function productPage({ outlet, params }) {
     return;
   }
 
-  // `product.sizes` excludes the 'One Size' sentinel; a product without real
-  // sizes simply has no size picker, which is the intended behaviour.
-  const hasRealSizes = product.sizes.length > 0;
-  const sizes = hasRealSizes ? product.sizes : [];
-  // Default to the first size/colour combination that actually has stock.
+  // Picker groups come from the server (`pickers`): one per option type
+  // (Size / Color / Material / Custom). "One Size" is never a choice, so a
+  // product without real options simply has no picker.
+  const groups = (product.pickers ?? []).filter((g) => g.values.length > 0);
+  // Value of variant `v` for option group `key`. Option-typed rows carry it in
+  // optionType/optionValue; legacy size × colour rows carry their two dimensions
+  // in size/color, which is what the color group compares against.
+  const valueOf = (v, key) => {
+    if (v.optionType === key && v.optionValue) return v.optionValue;
+    if (key === 'size') { const s = v.size; return s && s !== 'One Size' ? s : null; }
+    if (key === 'color') { const c = v.color; return c && c !== 'Default' ? c : null; }
+    return null;
+  };
+  // Default to the first option of each group that actually has stock.
   const firstAvailable = product.variants.find((v) => v.stock > 0) ?? product.variants[0];
-  const selection = {
-    size: firstAvailable?.size ?? sizes[0],
-    color: firstAvailable?.color ?? product.colors[0],
-    quantity: 1,
-  };
+  const selection = { quantity: 1 };
+  groups.forEach((g) => {
+    const preset = firstAvailable ? valueOf(firstAvailable, g.key) : null;
+    selection[g.key] = g.values.includes(preset) ? preset : g.values[0];
+  });
 
-  const stockFor = (size, color) => {
-    const variants = product.variants.filter((v) => v.size === size && v.color === color);
-    return variants.reduce((sum, v) => sum + v.stock, 0);
-  };
-  const sizeHasStock = (size) => product.variants.some((v) => v.size === size && v.stock > 0);
-  const availableColors = (size) => [...new Set(product.variants.filter((v) => v.size === size).map((v) => v.color))];
+  const matches = (v, sel) => groups.every((g) => { const want = sel[g.key]; return !want || valueOf(v, g.key) === want; });
+  const variantsFor = (sel) => product.variants.filter((v) => matches(v, sel));
+  const stockFor = (sel) => variantsFor(sel).reduce((sum, v) => sum + v.stock, 0);
+  // An option is unavailable only when it has no stock in ANY combination.
+  const valueHasStock = (key, value) => product.variants.some((v) => valueOf(v, key) === value && v.stock > 0);
+  // Values of `key` that exist alongside the other groups' current choices.
+  const valuesCompatibleWith = (key) => [...new Set(variantsFor({ ...selection, [key]: null }).map((v) => valueOf(v, key)).filter(Boolean))];
 
   const selectedVariant = () => {
-    const exact = product.variants.find((v) => v.size === selection.size && v.color === selection.color);
-    if (exact && exact.stock > 0) return exact;
-    return product.variants.find((v) => v.stock > 0) ?? null;
+    const exact = variantsFor(selection).find((v) => v.stock > 0);
+    if (exact) return exact;
+    return null;
   };
 
+  // Only real images are shown — no placeholder thumbnails repeating the main image.
+  const gallery = [...new Set([...(product.images ?? []), product.imageUrl].filter(Boolean))];
+
   function render() {
-    const stock = stockFor(selection.size, selection.color);
+    const stock = stockFor(selection);
     const variant = selectedVariant();
     const maxQty = Math.max(1, Math.min(10, variant?.stock ?? 0));
     if (selection.quantity > maxQty) selection.quantity = maxQty;
@@ -84,11 +97,11 @@ export async function productPage({ outlet, params }) {
 
       <div class="pdp">
         <div class="pdp__gallery">
-          <div class="pdp__main">${mediaMarkup(product)}</div>
-          <div class="pdp__thumbs">
-            ${[0, 1, 2, 3].map((i) => `<button class="pdp__thumb ${i === 0 ? 'is-active' : ''}"
-              aria-label="View image ${i + 1}" data-thumb="${i}">${mediaMarkup(product)}</button>`).join('')}
-          </div>
+          <div class="pdp__main" id="pdp-main">${mediaMarkup(product)}</div>
+          ${gallery.length > 1 ? `<div class="pdp__thumbs">
+            ${gallery.map((src, i) => `<button class="pdp__thumb ${i === 0 ? 'is-active' : ''}"
+              aria-label="View image ${i + 1}" data-thumb="${i}">${mediaMarkup({ ...product, imageUrl: src })}</button>`).join('')}
+          </div>` : ''}
         </div>
 
         <div>
@@ -102,31 +115,26 @@ export async function productPage({ outlet, params }) {
           <div class="pdp__price">${fmtMoney(product.price)}</div>
           <p class="pdp__desc">${esc(product.description)}</p>
 
-          ${hasRealSizes ? `
-            <div class="option-group">
+          ${groups.map((g) => {
+            const isSize = g.key === 'size';
+            const isColor = g.key === 'color';
+            const values = valuesCompatibleWith(g.key);
+            const list = (values.length ? values : g.values);
+            const itemClass = isSize ? 'size-option' : isColor ? 'color-option' : 'option-option';
+            return `
+            <div class="option-group" data-group="${esc(g.key)}">
               <div class="option-group__head">
-                <span class="option-group__label">Select size</span>
-                <span class="option-group__value">Selected: ${esc(selection.size)}</span>
+                <span class="option-group__label">${isSize ? 'Select size' : esc(g.label)}</span>
+                <span class="option-group__value">Selected: ${esc(selection[g.key])}</span>
               </div>
-              <div class="size-options">
-                ${sizes.map((size) => `<button class="size-option ${size === selection.size ? 'is-active' : ''}"
-                  data-size="${esc(size)}" ${sizeHasStock(size) ? '' : 'disabled'}>${esc(size)}</button>`).join('')}
+              <div class="${isSize ? 'size-options' : isColor ? 'color-options' : 'option-options'}" role="radiogroup" aria-label="${esc(g.label)}">
+                ${list.map((value) => `<button class="${itemClass} ${value === selection[g.key] ? 'is-active' : ''}"
+                  data-opt="${esc(g.key)}" data-val="${esc(value)}"${isSize ? ` data-size="${esc(value)}"` : ''}${isColor ? ` data-color="${esc(value)}"` : ''}
+                  ${valueHasStock(g.key, value) ? '' : 'disabled aria-disabled="true"'} role="radio" aria-checked="${value === selection[g.key]}">
+                  ${isColor ? `<span class="color-option__dot" style="background:${colorDot(value)}"></span>` : ''}${esc(value)}</button>`).join('')}
               </div>
-            </div>` : ''}
-
-          ${availableColors(selection.size).length > 1 ? `
-            <div class="option-group">
-              <div class="option-group__head">
-                <span class="option-group__label">Color</span>
-                <span class="option-group__value">Selected: ${esc(selection.color)}</span>
-              </div>
-              <div class="color-options">
-                ${availableColors(selection.size).map((color) => `
-                  <button class="color-option ${color === selection.color ? 'is-active' : ''}" data-color="${esc(color)}">
-                    <span class="color-option__dot" style="background:${colorDot(color)}"></span>${esc(color)}
-                  </button>`).join('')}
-              </div>
-            </div>` : ''}
+            </div>`;
+          }).join('')}
 
           <div class="option-group">
             <div class="option-group__head">
@@ -174,17 +182,19 @@ export async function productPage({ outlet, params }) {
   }
 
   function wire() {
-    container.querySelectorAll('[data-size]').forEach((button) => {
+    container.querySelectorAll('[data-opt]').forEach((button) => {
       button.addEventListener('click', () => {
-        selection.size = button.dataset.size;
-        const colors = availableColors(selection.size);
-        if (!colors.includes(selection.color)) selection.color = colors[0] ?? product.colors[0];
-        render();
-      });
-    });
-    container.querySelectorAll('[data-color]').forEach((button) => {
-      button.addEventListener('click', () => {
-        selection.color = button.dataset.color;
+        const key = button.dataset.opt;
+        selection[key] = button.dataset.val;
+        // Move any other group whose choice no longer combines with this one.
+        groups.forEach((g) => {
+          if (g.key === key) return;
+          if (selection[g.key] && !valuesCompatibleWith(g.key).includes(selection[g.key])) {
+            const fallback = valuesCompatibleWith(g.key)[0];
+            if (fallback) selection[g.key] = fallback;
+          }
+        });
+        selection.quantity = 1;
         render();
       });
     });
@@ -198,6 +208,9 @@ export async function productPage({ outlet, params }) {
       button.addEventListener('click', () => {
         container.querySelectorAll('[data-thumb]').forEach((b) => b.classList.remove('is-active'));
         button.classList.add('is-active');
+        const main = container.querySelector('#pdp-main');
+        const img = button.querySelector('img');
+        if (main && img) main.innerHTML = img.outerHTML;
       });
     });
 

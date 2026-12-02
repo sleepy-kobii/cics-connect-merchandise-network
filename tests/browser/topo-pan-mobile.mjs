@@ -7,7 +7,7 @@ const ctx = await browser.newContext({ ...devices['iPhone 13'] });
 const page = await ctx.newPage();
 await page.goto(`${BASE}/login`);
 const auth = await (await fetch(`${BASE}/api/auth/login`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
-  body: JSON.stringify({ identifier: 'ana.delacruz@cics.edu.ph', password: 'CicsConnect2024!' }) })).json();
+  body: JSON.stringify({ identifier: 'ana.delacruz@cics.edu.ph', password: 'CicsConnect2024!', expectedRole: 'super_admin' }) })).json();
 await page.evaluate(([t, u]) => { localStorage.setItem('cics.token', t); localStorage.setItem('cics.user', JSON.stringify(u)); }, [auth.data.token, auth.data.user]);
 await page.goto(`${BASE}/admin/network/topology`);
 await page.waitForSelector('.topo-node', { timeout: 15000 });

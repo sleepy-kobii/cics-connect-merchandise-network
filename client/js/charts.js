@@ -29,7 +29,7 @@ export function barChart(series, { color = '#2563eb', height = 200, formatValue 
     return `
       <rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" height="${barH.toFixed(1)}"
             rx="3" fill="${color}">
-        <title>${esc(d.label)}: ${formatValue ? formatValue(d.value) : d.value}</title>
+        <title>${esc(d.label)}: ${esc(formatValue ? formatValue(d.value) : d.value)}</title>
       </rect>
       <text x="${(x + barW / 2).toFixed(1)}" y="${(y - 5).toFixed(1)}" text-anchor="middle"
             font-size="9.5" fill="${LABEL}" font-weight="600">${esc(String(d.value))}</text>
@@ -112,7 +112,7 @@ export function donutChart(segments, { size = 150, thickness = 20, centerLabel =
       stroke="${segment.color}" stroke-width="${thickness}"
       stroke-dasharray="${length} ${circumference - length}"
       stroke-dashoffset="${-offset}" transform="rotate(-90 ${size / 2} ${size / 2})">
-      <title>${esc(segment.label)}: ${segment.value}</title></circle>`;
+      <title>${esc(segment.label)}: ${esc(segment.value)}</title></circle>`;
     offset += length;
     return dash;
   }).join('');
@@ -130,7 +130,7 @@ export function donutChart(segments, { size = 150, thickness = 20, centerLabel =
       ${segments.map((s) => `<div class="donut-legend__row">
         <span class="chart__swatch" style="background:${s.color}"></span>
         <span>${esc(s.label)}</span>
-        <span>${s.value}</span>
+        <span>${esc(s.value)}</span>
       </div>`).join('')}
     </div>
   </div>`;

@@ -15,9 +15,9 @@ import { config } from '../server/config/env.js';
 const TABLES = [
   'organizations', 'users', 'pickup_locations', 'products', 'product_images',
   'product_variants', 'vlans', 'devices', 'network_links', 'device_maintenance',
-  'device_metrics', 'ip_addresses', 'network_incidents', 'activity_logs',
-  'sessions', 'orders', 'order_items', 'order_status_history', 'cart_items',
-  'notifications',
+  'device_metrics', 'ip_addresses', 'network_incidents', 'incident_events',
+  'activity_logs', 'sessions', 'orders', 'order_items', 'order_status_history',
+  'cart_items', 'notifications',
 ];
 
 async function main() {

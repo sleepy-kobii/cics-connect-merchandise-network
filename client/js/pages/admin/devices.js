@@ -3,6 +3,7 @@ import {
   esc, fmtRelative, iconSvg, errorBlock, emptyState, toast, openModal, confirmDialog, debounce,
 } from '../../dom.js';
 import { adminLayout, wireLayoutEvents } from '../../layouts.js';
+import { fetchVlans, vlanOptions } from '../../components/network-options.js';
 
 const STATUS_BADGE = { online: 'badge--green', offline: 'badge--red', maintenance: 'badge--amber' };
 const TYPES = ['router', 'switch', 'access_point', 'firewall', 'server'];
@@ -133,7 +134,7 @@ export async function adminDevicesPage({ outlet }) {
     state.status = event.target.value; state.page = 1; load();
   });
   outlet.querySelector('#export-devices').addEventListener('click', () => {
-    api.download('/admin/reports/export?report=network', 'cics-devices.csv');
+    api.download('/admin/reports/export?report=devices', 'cics-devices.csv');
   });
 
   pagEl.addEventListener('click', (event) => {
@@ -143,7 +144,8 @@ export async function adminDevicesPage({ outlet }) {
     load();
   });
 
-  outlet.querySelector('#add-device').addEventListener('click', () => {
+  outlet.querySelector('#add-device').addEventListener('click', async () => {
+    const vlans = await fetchVlans();
     const modal = openModal({
       title: 'Add device',
       subtitle: 'Register a new device in the CICS network inventory.',
@@ -168,10 +170,8 @@ export async function adminDevicesPage({ outlet }) {
           <div class="field"><label class="field__label">MAC address</label>
             <input class="input" id="d-mac" placeholder="00:1A:2B:3C:4D:10" /></div>
           <div class="field"><label class="field__label">VLAN</label>
-            <select class="select" id="d-vlan">
-              <option value="10">10 — Admin</option><option value="20">20 — Faculty</option>
-              <option value="30">30 — Student</option><option value="40">40 — Labs</option>
-            </select></div>
+            <select class="select" id="d-vlan">${vlanOptions(vlans, '')}</select>
+            <span class="field__hint">${vlans.length ? 'From the VLAN registry.' : 'No VLANs registered yet — add one under Network → VLANs.'}</span></div>
         </div>
         <div class="form-row">
           <div class="field"><label class="field__label">Location</label>
@@ -200,7 +200,7 @@ export async function adminDevicesPage({ outlet }) {
           model: modal.root.querySelector('#d-model').value.trim(),
           serialNumber: modal.root.querySelector('#d-serial').value.trim(),
           macAddress: modal.root.querySelector('#d-mac').value.trim(),
-          vlanId: Number(modal.root.querySelector('#d-vlan').value),
+          vlanId: modal.root.querySelector('#d-vlan').value === '' ? null : Number(modal.root.querySelector('#d-vlan').value),
           location: modal.root.querySelector('#d-location').value.trim(),
           status: modal.root.querySelector('#d-status').value,
         });

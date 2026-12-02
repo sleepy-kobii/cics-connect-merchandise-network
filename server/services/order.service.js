@@ -1,16 +1,12 @@
 import { db } from '../db/index.js';
 import { ApiError } from '../utils/ApiError.js';
 import { money } from './catalog.service.js';
+import { statusLabelOf } from './helpers.js';
+import { shapeLocation, resolveSchedule } from './pickup.service.js';
+import { variantLabel } from './helpers.js';
 
-
-const STATUS_LABELS = {
-  processing: 'Processing',
-  ready_for_pickup: 'Ready for Pickup',
-  completed: 'Completed',
-  cancelled: 'Cancelled',
-};
-
-export function statusLabel(status) { return STATUS_LABELS[status] ?? status; }
+/** Display label for a stored order status (shared map in helpers.js). */
+export function statusLabel(status) { return statusLabelOf(status); }
 
 /** Current UTC timestamp in the dialect-neutral text format used by the schema. */
 function nowText() {
@@ -19,17 +15,11 @@ function nowText() {
 
 /** Human-readable note attached to each status transition in the timeline. */
 const STATUS_NOTES = {
-  processing: 'Order placed — being processed by the student organization.',
+  processing: 'Order placed — pending preparation by the student organization.',
   ready_for_pickup: 'Ready for pickup. Bring your student ID.',
-  completed: 'Picked up and completed at the counter.',
+  completed: 'Collected at the pickup counter.',
   cancelled: 'Order cancelled.',
 };
-
-async function nextOrderCode() {
-  const row = await db().get("SELECT order_code FROM orders WHERE order_code LIKE 'CC-%' ORDER BY CAST(SUBSTR(order_code,4) AS INTEGER) DESC LIMIT 1", []);
-  const next = row ? Number(row.order_code.slice(3)) + 1 : 1001;
-  return `CC-${next}`;
-}
 
 function mapOrder(row, items, history, pickup, org) {
   return {
@@ -47,7 +37,10 @@ function mapOrder(row, items, history, pickup, org) {
     organization: org ? { code: org.code, name: org.name, accentColor: org.accent_color } : null,
     pickup: pickup ? {
       id: pickup.id, name: pickup.name, building: pickup.building, room: pickup.room, openHours: pickup.open_hours,
+      instructions: pickup.instructions ?? '',
     } : null,
+    pickupDate: row.pickup_date ?? null,
+    pickupTimeSlot: row.pickup_time_slot ?? null,
     items,
     history,
   };
@@ -89,7 +82,7 @@ async function loadHistory(orderId) {
 // genuinely broken sequence fails loudly instead of spinning forever.
 const ORDER_CODE_RETRIES = 5;
 
-export async function createOrder(userId, { pickupLocationId, contactName, contactEmail, contactMobile }) {
+export async function createOrder(userId, { pickupLocationId, contactName, contactEmail, contactMobile, pickupDate = null, pickupTimeSlot = null }) {
   // Order codes come from `MAX(code) + 1`, which is not atomic. Two checkouts
   // running at the same instant read the same maximum and race for the same
   // code; `orders.order_code` is unique, so the loser's transaction aborts.
@@ -102,7 +95,7 @@ export async function createOrder(userId, { pickupLocationId, contactName, conta
   // attempt sees the code the winner just took.
   for (let attempt = 0; ; attempt += 1) {
     try {
-      return await createOrderOnce(userId, { pickupLocationId, contactName, contactEmail, contactMobile });
+      return await createOrderOnce(userId, { pickupLocationId, contactName, contactEmail, contactMobile, pickupDate, pickupTimeSlot });
     } catch (err) {
       const codeClash = err?.code === '23505' || err?.code === 'SQLITE_CONSTRAINT_UNIQUE';
       if (!codeClash || attempt >= ORDER_CODE_RETRIES) throw err;
@@ -110,13 +103,23 @@ export async function createOrder(userId, { pickupLocationId, contactName, conta
   }
 }
 
-async function createOrderOnce(userId, { pickupLocationId, contactName, contactEmail, contactMobile }) {
-  const orderId = await db().tx(async (t) => {
+/**
+ * Order codes come from `MAX(code) + 1`. Must run on the transaction handle so
+ * that a second order created in the same transaction sees the first one.
+ */
+async function nextOrderCode(t) {
+  const row = await t.get("SELECT order_code FROM orders WHERE order_code LIKE 'CC-%' ORDER BY CAST(SUBSTR(order_code,4) AS INTEGER) DESC LIMIT 1", []);
+  const next = row ? Number(row.order_code.slice(3)) + 1 : 1001;
+  return `CC-${next}`;
+}
+
+async function createOrderOnce(userId, { pickupLocationId, contactName, contactEmail, contactMobile, pickupDate, pickupTimeSlot }) {
+  const orderIds = await db().tx(async (t) => {
     const userIdRow = await t.get('SELECT id, role FROM users WHERE id = ?', [userId]);
     if (!userIdRow) throw ApiError.notFound('User not found.');
 
     const cartRows = await t.all(`
-      SELECT ci.id AS cart_item_id, ci.quantity, v.id AS variant_id, v.stock_qty, v.size, v.color,
+      SELECT ci.id AS cart_item_id, ci.quantity, v.id AS variant_id, v.stock_qty, v.size, v.color, v.option_type, v.option_value,
              p.id AS product_id, p.name, p.base_price, p.organization_id, p.status
       FROM cart_items ci
       JOIN product_variants v ON v.id = ci.variant_id
@@ -126,62 +129,93 @@ async function createOrderOnce(userId, { pickupLocationId, contactName, contactE
 
     if (cartRows.length === 0) throw ApiError.badRequest('Your cart is empty.');
 
-    const pickup = await t.get("SELECT * FROM pickup_locations WHERE id = ? AND status = 'active'", [pickupLocationId]);
-    if (!pickup) throw ApiError.unprocessable('Select a valid pickup location.', { pickupLocationId: 'Required.' });
+    const pickupRow = await t.get("SELECT * FROM pickup_locations WHERE id = ? AND status = 'active'", [pickupLocationId]);
+    if (!pickupRow) throw ApiError.unprocessable('Select a valid pickup location.', { pickupLocationId: 'Required.' });
+    const pickup = shapeLocation(pickupRow);
 
-    // An order belongs to one organization; mixed carts are split is out of scope,
-    // so we reject rather than silently create a confusing order.
-    const orgIds = [...new Set(cartRows.map((r) => r.organization_id))];
-    if (orgIds.length > 1) {
-      throw ApiError.conflict('Your cart contains items from more than one organization. Please check out one organization at a time.');
-    }
+    // Pickup schedule: required when the location offers time slots, validated
+    // against the location's lead time, booking window, slot list and capacity
+    // (counted on this transaction's connection). Null when not scheduled.
+    const schedule = await resolveSchedule(pickup, { pickupDate, pickupTimeSlot }, t);
 
-    let subtotal = 0;
+    // Validate every line BEFORE writing anything, so an invalid line leaves no
+    // partial orders behind (the transaction would roll back anyway; this keeps
+    // the error message first and the work minimal).
     for (const line of cartRows) {
       if (line.status !== 'active') throw ApiError.conflict(`${line.name} is no longer available.`);
       if (line.quantity > line.stock_qty) throw ApiError.conflict(`Only ${line.stock_qty} of ${line.name} left in stock.`);
-      subtotal += line.base_price * line.quantity;
     }
-    const total = subtotal;
 
-    const orderCode = await nextOrderCode();
-    const info = await t.run(`
-      INSERT INTO orders (order_code, user_id, organization_id, pickup_location_id, status,
+    // A cart may span several organizations (the checkout page recommends items
+    // from each). An order belongs to exactly one organization — that is what
+    // keeps organization-scoped admins to their own orders — so the cart is
+    // split into ONE ORDER PER ORGANIZATION. All of them are created inside this
+    // single transaction: either every order is placed, stock deducted and the
+    // cart cleared, or none of it happens.
+    const linesByOrg = new Map();
+    for (const line of cartRows) {
+      if (!linesByOrg.has(line.organization_id)) linesByOrg.set(line.organization_id, []);
+      linesByOrg.get(line.organization_id).push(line);
+    }
+
+    const INSERT_ORDER = `
+      INSERT INTO orders (order_code, user_id, organization_id, pickup_location_id, pickup_date, pickup_time_slot, status,
                           subtotal, discount, delivery_fee, total, contact_name, contact_email, contact_mobile)
-      VALUES (?,?,?,?,'processing',?,0,0,?,?,?,?)
-    `, [orderCode, userId, orgIds[0], pickup.id, subtotal, total, contactName, contactEmail, contactMobile]);
-    const orderId = Number(info.lastInsertRowid);
-
+      VALUES (?,?,?,?,?,?,'processing',?,0,0,?,?,?,?)
+    `;
     const INSERT_ITEM = `
       INSERT INTO order_items (order_id, variant_id, product_name, variant_label, unit_price, quantity, line_total)
       VALUES (?,?,?,?,?,?,?)
     `;
     const DECREMENT = 'UPDATE product_variants SET stock_qty = stock_qty - ? WHERE id = ? AND stock_qty >= ?';
 
-    for (const line of cartRows) {
-      await t.run(INSERT_ITEM, [orderId, line.variant_id, line.name, `${line.size} / ${line.color}`,
-        line.base_price, line.quantity, line.base_price * line.quantity]);
-      const res = await t.run(DECREMENT, [line.quantity, line.variant_id, line.quantity]);
-      // Defensive: if another transaction won the race, roll everything back.
-      if (res.changes === 0) throw ApiError.conflict(`Stock for ${line.name} changed. Please review your cart.`);
+    const createdIds = [];
+    for (const [orgId, lines] of [...linesByOrg.entries()].sort((a, b) => a[0] - b[0])) {
+      const subtotal = lines.reduce((sum, line) => sum + line.base_price * line.quantity, 0);
+      const orderCode = await nextOrderCode(t);
+      const info = await t.run(INSERT_ORDER,
+        [orderCode, userId, orgId, pickup.id, schedule.pickupDate, schedule.pickupTimeSlot,
+          subtotal, subtotal, contactName, contactEmail, contactMobile]);
+      const orderId = Number(info.lastInsertRowid);
+
+      for (const line of lines) {
+        await t.run(INSERT_ITEM, [orderId, line.variant_id, line.name, variantLabel(line),
+          line.base_price, line.quantity, line.base_price * line.quantity]);
+        const res = await t.run(DECREMENT, [line.quantity, line.variant_id, line.quantity]);
+        // Defensive: if another transaction won the race, roll everything back.
+        if (res.changes === 0) throw ApiError.conflict(`Stock for ${line.name} changed. Please review your cart.`);
+      }
+
+      await t.run('INSERT INTO order_status_history (order_id, status, note, changed_by) VALUES (?,?,?,?)',
+        [orderId, 'processing', STATUS_NOTES.processing, userId]);
+      await t.run(`INSERT INTO notifications (user_id, type, title, message, link_url) VALUES (?,?,?,?,?)`,
+        [userId, 'order', `Order ${orderCode} placed`, 'Your order is pending preparation by the organization.', `/orders/${orderCode}`]);
+      createdIds.push(orderId);
     }
 
-    await t.run('INSERT INTO order_status_history (order_id, status, note, changed_by) VALUES (?,?,?,?)', [orderId, 'processing', STATUS_NOTES.processing, userId]);
+    // Only after every order succeeded is the cart emptied.
     await t.run('DELETE FROM cart_items WHERE user_id = ?', [userId]);
-
-    await t.run(`INSERT INTO notifications (user_id, type, title, message, link_url)
-                  VALUES (?,?,?,?,?)`, [userId, 'order', `Order ${orderCode} placed`, 'Your order is now being processed.', `/orders/${orderCode}`]);
-
-    return orderId;
+    return createdIds;
   });
 
-  return getOrderForUser(userId, orderId);
+  const orders = [];
+  for (const id of orderIds) orders.push(await getOrderForUser(userId, id));
+  // Response stays backward compatible: the first (lowest organization id)
+  // order's fields sit at the top level exactly as before, and the full set is
+  // reported alongside for multi-organization checkouts.
+  const [primary] = orders;
+  return {
+    ...primary,
+    orderCount: orders.length,
+    orderCodes: orders.map((o) => o.orderCode),
+    orders: orders.map((o) => ({ orderCode: o.orderCode, organization: o.organization, total: o.total, statusLabel: o.statusLabel })),
+  };
 }
 
 async function findOrderRow(orderId) {
   return await db().get(`
     SELECT o.*, o2.code AS org_code, o2.name AS org_name, o2.accent_color,
-           pl.name AS pickup_name, pl.building, pl.room, pl.open_hours
+           pl.name AS pickup_name, pl.building, pl.room, pl.open_hours, pl.instructions AS pickup_instructions
     FROM orders o
     JOIN organizations o2 ON o2.id = o.organization_id
     JOIN pickup_locations pl ON pl.id = o.pickup_location_id
@@ -189,12 +223,16 @@ async function findOrderRow(orderId) {
   `, [orderId]);
 }
 
+function pickupOf(row) {
+  return { id: row.pickup_location_id, name: row.pickup_name, building: row.building, room: row.room, open_hours: row.open_hours, instructions: row.pickup_instructions ?? '' };
+}
+
 async function shape(row) {
   return mapOrder(
-    { ...row, order_code: row.order_code },
+    row,
     await loadItems(row.id),
     await loadHistory(row.id),
-    { id: row.pickup_location_id, name: row.pickup_name, building: row.building, room: row.room, open_hours: row.open_hours },
+    pickupOf(row),
     { code: row.org_code, name: row.org_name, accent_color: row.accent_color },
   );
 }
@@ -214,7 +252,7 @@ export async function getOrderByCode(userId, orderCode) {
 export async function listOrdersForUser(userId) {
   const rows = await db().all(`
     SELECT o.*, o2.code AS org_code, o2.name AS org_name, o2.accent_color,
-           pl.name AS pickup_name, pl.building, pl.room, pl.open_hours,
+           pl.name AS pickup_name, pl.building, pl.room, pl.open_hours, pl.instructions AS pickup_instructions,
            (SELECT COUNT(*) FROM order_items oi WHERE oi.order_id = o.id) AS item_count
     FROM orders o
     JOIN organizations o2 ON o2.id = o.organization_id

@@ -1,13 +1,15 @@
 import { api } from '../../api.js';
 import {
-  esc, iconSvg, errorBlock, emptyState, toast, openModal, debounce,
+  esc, iconSvg, errorBlock, emptyState, toast, openModal, confirmDialog, debounce,
 } from '../../dom.js';
 import { adminLayout, wireLayoutEvents } from '../../layouts.js';
+import { fetchVlans, fetchDevices, vlanOptions, deviceOptions } from '../../components/network-options.js';
 
 const STATUS_BADGE = { assigned: 'badge--green', available: 'badge--gray', reserved: 'badge--blue' };
 
 export async function adminIpAddressesPage({ outlet }) {
   const state = { q: '', vlan: '', status: '', page: 1 };
+  const registry = { vlans: [], devices: [] };
 
   outlet.innerHTML = await adminLayout(`
     <div class="page-head">
@@ -54,6 +56,15 @@ export async function adminIpAddressesPage({ outlet }) {
 
   const tableEl = outlet.querySelector('#ip-table');
   const pagEl = outlet.querySelector('#ip-pagination');
+
+  // VLAN choices (filter + forms) come from the registry, never a fixed list.
+  const vlanFilter = outlet.querySelector('#ip-vlan');
+  vlanFilter.innerHTML = '<option value="">All VLANs</option><option value="" disabled>Loading VLANs…</option>';
+  fetchVlans().then((vlans) => {
+    registry.vlans = vlans;
+    vlanFilter.innerHTML = `<option value="">All VLANs</option>${vlans.map((v) => `<option value="${v.vlanId}" ${String(v.vlanId) === state.vlan ? 'selected' : ''}>${v.vlanId} — ${esc(v.name)}</option>`).join('')}`;
+  });
+  fetchDevices().then((devices) => { registry.devices = devices; });
 
   async function load() {
     tableEl.innerHTML = `<div class="loading-block"><div class="spinner"></div><span>Loading…</span></div>`;
@@ -102,7 +113,7 @@ export async function adminIpAddressesPage({ outlet }) {
           </div>
         </div>
         <table class="table">
-          <thead><tr><th>IP address</th><th>Device</th><th>MAC address</th><th>VLAN</th><th>Location</th><th>Status</th></tr></thead>
+          <thead><tr><th>IP address</th><th>Device</th><th>MAC address</th><th>VLAN</th><th>Location / note</th><th>Status</th><th>Actions</th></tr></thead>
           <tbody>${data.items.map((ip) => `<tr>
             <td class="table__strong">${esc(ip.ipAddress)}</td>
             <td>${esc(ip.device ?? '—')}</td>
@@ -110,8 +121,25 @@ export async function adminIpAddressesPage({ outlet }) {
             <td>${ip.vlanId ?? '—'}</td>
             <td class="tiny">${esc(ip.location ?? '—')}</td>
             <td><span class="badge ${STATUS_BADGE[ip.status]}">${esc(ip.status)}</span></td>
+            <td><div class="table__actions">
+              <button class="btn btn--ghost btn--xs" data-edit-ip="${ip.id}">${iconSvg('edit')} Edit</button>
+              ${ip.status === 'assigned' ? `<button class="btn btn--ghost btn--xs" data-release-ip="${ip.id}">Release</button>` : ''}
+              <button class="btn btn--danger btn--xs" data-delete-ip="${ip.id}" title="Remove from registry">${iconSvg('trash')}</button>
+            </div></td>
           </tr>`).join('')}</tbody>
         </table>`;
+
+      tableEl.querySelectorAll('[data-edit-ip]').forEach((button) => button.addEventListener('click', () => openEdit(data.items.find((x) => x.id === Number(button.dataset.editIp)))));
+      tableEl.querySelectorAll('[data-release-ip]').forEach((button) => button.addEventListener('click', async () => {
+        const ip = data.items.find((x) => x.id === Number(button.dataset.releaseIp));
+        if (!(await confirmDialog({ title: `Release ${ip.ipAddress}?`, message: `The address leaves ${ip.device} and becomes available for reassignment.`, confirmLabel: 'Release address' }))) return;
+        try { await api.patch(`/admin/ip-addresses/${ip.id}`, { status: 'available' }); toast(`${ip.ipAddress} released.`, 'success'); load(); } catch (err) { toast(err.message, 'error'); }
+      }));
+      tableEl.querySelectorAll('[data-delete-ip]').forEach((button) => button.addEventListener('click', async () => {
+        const ip = data.items.find((x) => x.id === Number(button.dataset.deleteIp));
+        if (!(await confirmDialog({ title: `Remove ${ip.ipAddress} from the registry?`, message: 'The address record is deleted. Devices keep their configuration; only the registry entry is removed.', confirmLabel: 'Remove address', danger: true }))) return;
+        try { await api.delete(`/admin/ip-addresses/${ip.id}`); toast('Address removed.', 'success'); load(); } catch (err) { toast(err.message, 'error'); }
+      }));
 
       pagEl.innerHTML = meta.totalPages > 1 ? `<div class="pagination">
         <span>Showing ${(meta.page - 1) * meta.limit + 1}–${Math.min(meta.page * meta.limit, meta.total)} of ${meta.total} addresses</span>
@@ -144,7 +172,9 @@ export async function adminIpAddressesPage({ outlet }) {
 
   outlet.querySelector('#print-ip').addEventListener('click', () => window.print());
 
-  outlet.querySelector('#reserve-ip').addEventListener('click', () => {
+  outlet.querySelector('#reserve-ip').addEventListener('click', async () => {
+    const [vlans] = await Promise.all([fetchVlans(), fetchDevices()]);
+    registry.vlans = vlans;
     const modal = openModal({
       title: 'Reserve IP address',
       subtitle: 'Reserved addresses are held for a device or service before assignment.',
@@ -153,10 +183,7 @@ export async function adminIpAddressesPage({ outlet }) {
           <input class="input" id="ip-address" placeholder="192.168.10.200" required />
           <span class="field__hint">IPv4 dotted notation. Must not already exist in the registry.</span></div>
         <div class="field"><label class="field__label">VLAN</label>
-          <select class="select" id="ip-vlan-select">
-            <option value="10">10 — Admin</option><option value="20">20 — Faculty</option>
-            <option value="30">30 — Student</option><option value="40">40 — Labs</option>
-          </select></div>
+          <select class="select" id="ip-vlan-select">${vlanOptions(vlans, '')}</select></div>
         <div class="field"><label class="field__label">Note</label>
           <input class="input" id="ip-note" placeholder="e.g. Reserved for new AP" /></div>
         <div id="ip-alert"></div>
@@ -173,7 +200,7 @@ export async function adminIpAddressesPage({ outlet }) {
         const ipAddress = modal.root.querySelector('#ip-address').value.trim();
         await api.post('/admin/ip-addresses', {
           ipAddress,
-          vlanId: Number(modal.root.querySelector('#ip-vlan-select').value),
+          vlanId: modal.root.querySelector('#ip-vlan-select').value === '' ? null : Number(modal.root.querySelector('#ip-vlan-select').value),
           note: modal.root.querySelector('#ip-note').value.trim(),
         });
         toast('IP address reserved.', 'success');
@@ -192,6 +219,67 @@ export async function adminIpAddressesPage({ outlet }) {
       }
     });
   });
+
+  /** Edit one registry entry: attach to a device, change status/VLAN/MAC/note. */
+  function openEdit(ip) {
+    const modal = openModal({
+      title: `Edit ${ip.ipAddress}`,
+      subtitle: 'Attach the address to a device, release it, or move it to another VLAN.',
+      body: `<form id="ip-edit-form">
+        <div class="field"><label class="field__label">Device</label>
+          <select class="select" id="ipe-device">${deviceOptions(registry.devices, ip.device ? registry.devices.find((d) => d.hostname === ip.device)?.id ?? '' : '')}</select>
+          <span class="field__hint">Choosing a device marks the address as assigned. Each device holds one registered address.</span></div>
+        <div class="form-row">
+          <div class="field"><label class="field__label">Status</label>
+            <select class="select" id="ipe-status">
+              ${['assigned', 'available', 'reserved'].map((s) => `<option value="${s}" ${ip.status === s ? 'selected' : ''}>${s[0].toUpperCase() + s.slice(1)}</option>`).join('')}
+            </select></div>
+          <div class="field"><label class="field__label">VLAN</label>
+            <select class="select" id="ipe-vlan">${vlanOptions(registry.vlans, ip.vlanId ?? '')}</select></div>
+        </div>
+        <div class="form-row">
+          <div class="field"><label class="field__label">MAC address</label>
+            <input class="input" id="ipe-mac" value="${esc(ip.macAddress ?? '')}" /></div>
+          <div class="field"><label class="field__label">Location / note</label>
+            <input class="input" id="ipe-note" value="${esc(ip.location ?? '')}" /></div>
+        </div>
+        <div id="ipe-alert"></div>
+      </form>`,
+      footer: `<button class="btn btn--danger" data-act="remove">${iconSvg('trash')} Remove</button>
+               <span class="ml-auto"></span>
+               <button class="btn btn--ghost" data-act="cancel">Cancel</button>
+               <button class="btn btn--primary" data-act="save">Save changes</button>`,
+    });
+    modal.root.querySelector('[data-act="cancel"]').addEventListener('click', modal.close);
+    // Choosing a device implies "assigned"; choosing available/reserved clears the device.
+    const deviceSelect = modal.root.querySelector('#ipe-device');
+    const statusSelect = modal.root.querySelector('#ipe-status');
+    deviceSelect.addEventListener('change', () => { if (deviceSelect.value) statusSelect.value = 'assigned'; else if (statusSelect.value === 'assigned') statusSelect.value = 'available'; });
+    statusSelect.addEventListener('change', () => { if (statusSelect.value !== 'assigned') deviceSelect.value = ''; });
+    modal.root.querySelector('[data-act="remove"]').addEventListener('click', async () => {
+      if (!(await confirmDialog({ title: `Remove ${ip.ipAddress} from the registry?`, message: 'Only the registry entry is removed.', confirmLabel: 'Remove address', danger: true }))) return;
+      try { await api.delete(`/admin/ip-addresses/${ip.id}`); toast('Address removed.', 'success'); modal.close(); load(); } catch (err) { toast(err.message, 'error'); }
+    });
+    modal.root.querySelector('[data-act="save"]').addEventListener('click', async (event) => {
+      const button = event.currentTarget;
+      button.disabled = true;
+      try {
+        await api.patch(`/admin/ip-addresses/${ip.id}`, {
+          deviceId: deviceSelect.value === '' ? null : Number(deviceSelect.value),
+          status: statusSelect.value,
+          vlanId: modal.root.querySelector('#ipe-vlan').value === '' ? null : Number(modal.root.querySelector('#ipe-vlan').value),
+          macAddress: modal.root.querySelector('#ipe-mac').value.trim(),
+          note: modal.root.querySelector('#ipe-note').value.trim() || null,
+        });
+        toast('Address updated.', 'success');
+        modal.close();
+        load();
+      } catch (err) {
+        modal.root.querySelector('#ipe-alert').innerHTML = `<div class="alert alert--error">${iconSvg('alert')}<span>${esc(err.message)}</span></div>`;
+        button.disabled = false;
+      }
+    });
+  }
 
   load();
 }

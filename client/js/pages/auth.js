@@ -1,7 +1,7 @@
 import { api, auth } from '../api.js';
 import { esc, iconSvg, toast } from '../dom.js';
 import { navigate } from '../router.js';
-import { studentLayout, wireLayoutEvents, roleLabel } from '../layouts.js';
+import { studentLayout, adminLayout, wireLayoutEvents, roleLabel } from '../layouts.js';
 
 const ORGS = ['INTESS', 'ACCESS', 'JPCS', 'SC'];
 
@@ -98,9 +98,10 @@ export function loginPage({ outlet }) {
   const identifierLabel = outlet.querySelector('[data-identifier-label]');
   const registerFoot = outlet.querySelector('#register-foot');
 
-  // Which tab is active is presentation only — the server decides what the
-  // account is allowed to do after login. The tab exists so each audience gets
-  // appropriate wording, not to gate access.
+  // The selected tab is the *expected* account type. It is sent to the server
+  // as `expectedRole`, and the server — not this page — rejects a credentials /
+  // portal mismatch with 403 ROLE_MISMATCH, so a direct API call cannot bypass
+  // the separation by skipping the UI.
   // Login descriptions, exactly as specified.
   const ROLE_COPY = {
     super_admin: {
@@ -124,8 +125,8 @@ export function loginPage({ outlet }) {
   };
 
   // ---- Role segmented control -------------------------------------------
-  // Presentation only. The server decides what an authenticated account may do,
-  // so switching tabs cannot grant anything; it changes wording, not access.
+  // Selecting a portal determines the expected account role (student / admin /
+  // super_admin). The tab also changes the wording; access is enforced server-side.
   const switchEl = outlet.querySelector('[data-role-switch]');
   const thumb = outlet.querySelector('[data-role-thumb]');
   const tabs = [...outlet.querySelectorAll('[data-role-tab]')];
@@ -236,27 +237,28 @@ export function loginPage({ outlet }) {
       const result = await api.post('/auth/login', {
         identifier: form.identifier.value.trim(),
         password: form.password.value,
+        expectedRole: activeRole,
       });
 
-      // Warn when someone used the wrong tab, but never block a valid login.
-      const expected = ROLE_COPY[activeRole];
-      const actual = result.user.role;
-      const mismatch = (activeRole === 'student' && actual !== 'student')
-        || (activeRole === 'admin' && actual !== 'admin')
-        || (activeRole === 'super_admin' && actual !== 'super_admin');
-
+      // The server has already verified that the account's role matches the
+      // selected portal (otherwise this line was never reached), so the role
+      // below is authoritative and the redirect follows it.
       auth.token = result.token;
       auth.setUser(result.user);
       toast(`Welcome back, ${result.user.firstName}!`, 'success');
-      if (mismatch) {
-        toast(`Signed in as ${roleLabel(actual)} — use the ${roleLabel(actual)} area.`, 'info');
-      }
 
       const next = new URLSearchParams(location.search).get('next');
-      if (next) navigate(next);
-      else navigate(['admin', 'super_admin'].includes(result.user.role) ? '/admin' : '/');
+      const home = ['admin', 'super_admin'].includes(result.user.role) ? '/admin' : '/';
+      // A temporary password (account created or reset by an administrator)
+      // must be replaced before anything else; the router enforces this too.
+      if (result.user.mustChangePassword) navigate(`/change-password?next=${encodeURIComponent(next || home)}`);
+      else if (next) navigate(next);
+      else navigate(home);
     } catch (err) {
-      alertBox.innerHTML = `<div class="alert alert--error">${iconSvg('alert')}<span>${esc(err.message)}</span></div>`;
+      // A role mismatch is a clear, actionable message from the server (403
+      // ROLE_MISMATCH): it names the right portal for the account.
+      const cls = err.code === 'ROLE_MISMATCH' ? 'alert--warn' : 'alert--error';
+      alertBox.innerHTML = `<div class="alert ${cls}">${iconSvg('alert')}<span>${esc(err.message)}</span></div>`;
       submit.disabled = false;
       submit.textContent = 'Log in';
     }
@@ -550,8 +552,9 @@ export function forgotPasswordPage({ outlet }) {
   void outlet.querySelector('#forgot-alert');
 }
 
-export function accountPage({ outlet }) {
-  outlet.innerHTML = studentLayout(`
+export async function accountPage({ outlet }) {
+  const isStaff = ['admin', 'super_admin'].includes(auth.user?.role);
+  const content = `
     <div class="container" style="padding:32px 24px 56px;max-width:620px">
       <div class="page-head"><div class="page-head__text">
         <h1>Account &amp; password</h1>
@@ -577,8 +580,11 @@ export function accountPage({ outlet }) {
           <button class="btn btn--primary" type="submit">Update password</button>
         </form>
       </div></div>
-    </div>`);
-  wireLayoutEvents(outlet);
+    </div>`;
+  // Staff keep the administrative shell here, so opening "Account" from the
+  // admin console never swaps them into the storefront navigation (and back).
+  outlet.innerHTML = isStaff ? await adminLayout(content, 'Account') : studentLayout(content);
+  wireLayoutEvents(outlet, { isAdmin: isStaff });
 
   outlet.querySelector('#pw-form').addEventListener('submit', async (event) => {
     event.preventDefault();

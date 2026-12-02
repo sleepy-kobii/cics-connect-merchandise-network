@@ -28,8 +28,11 @@ function watch(page, label) {
   });
 }
 
-async function login(page, email) {
+// The login page separates portals (Student is the default tab) and the server
+// rejects a credentials/portal mismatch with 403 ROLE_MISMATCH.
+async function login(page, email, role = 'student') {
   await page.goto(`${BASE}/login`, { waitUntil: 'networkidle' });
+  if (role !== 'student') await page.click(`[data-role-tab="${role}"]`);
   await page.fill('#identifier', email);
   await page.fill('#password', PASSWORD);
   await Promise.all([
@@ -104,6 +107,8 @@ const ADMIN_PAGES = [
   ['/admin/network/ip-addresses', 'admin-ip'],
   ['/admin/network/topology', 'admin-topology'],
   ['/admin/network/incidents', 'admin-incidents'],
+  ['/admin/network/vlans', 'admin-vlans'],
+  ['/admin/activity', 'admin-activity'],
 ];
 
 watch(page, 'admin');
@@ -112,7 +117,7 @@ await page.evaluate(() => localStorage.clear());
 // The admin console now has two tiers. This sweep covers every admin page, so
 // it signs in as the super admin; the regular-admin boundary is asserted
 // separately in tests/api.test.js.
-await login(page, 'ana.delacruz@cics.edu.ph');
+await login(page, 'ana.delacruz@cics.edu.ph', 'super_admin');
 for (const [path, name] of ADMIN_PAGES) {
   await page.goto(`${BASE}${path}`, { waitUntil: 'networkidle' });
   await shoot(page, name);

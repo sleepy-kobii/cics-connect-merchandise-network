@@ -2,7 +2,7 @@ import bcrypt from 'bcryptjs';
 import { db } from '../db/index.js';
 import { ApiError } from '../utils/ApiError.js';
 import { likeTerm } from '../utils/validate.js';
-import { money, statusLabelOf } from './helpers.js';
+import { money, statusLabelOf, productStatusLabelOf, OPTION_TYPES, OPTION_TYPE_LABELS, variantOption, variantLabel, legacyColumnsFor } from './helpers.js';
 
 const ORG_CODE_PATTERN = /^[A-Z0-9](?:[A-Z0-9_-]{1,19})$/;
 
@@ -138,7 +138,7 @@ export async function lowStock(limit = 5, { organizationId = null } = {}) {
 export async function listProducts({ q, orgCode, status = 'active', page = 1, limit = 20, organizationId = null }) {
   const where = ['1=1'];
   const params = [];
-  if (q) { where.push('(p.name LIKE ? ESCAPE \'\\\' OR p.slug LIKE ? ESCAPE \'\\\')'); params.push(likeTerm(q), likeTerm(q)); }
+  if (q) { where.push('(p.name ILIKE ? ESCAPE \'\\\' OR p.slug ILIKE ? ESCAPE \'\\\')'); params.push(likeTerm(q), likeTerm(q)); }
   if (orgCode) { where.push('o.code = ?'); params.push(orgCode); }
   if (status !== 'all') { where.push('p.status = ?'); params.push(status); }
   if (organizationId !== null && organizationId !== undefined) { where.push('p.organization_id = ?'); params.push(Number(organizationId)); }
@@ -171,9 +171,10 @@ export async function getProduct(id, { organizationId = null } = {}) {
   const variants = await db().all('SELECT * FROM product_variants WHERE product_id = ? ORDER BY id', [id]);
   return {
     id: row.id, name: row.name, slug: row.slug, description: row.description, category: row.category,
-    price: money(row.base_price), organization: row.org_code, status: row.status, imageUrl: row.image_url,
+    price: money(row.base_price), organization: row.org_code, status: row.status, statusLabel: productStatusLabelOf(row.status), imageUrl: row.image_url,
     variants: variants.map((v) => ({
       id: v.id, size: v.size, color: v.color, sku: v.sku, stock: v.stock_qty, lowStockThreshold: v.low_stock_threshold,
+      optionType: variantOption(v).type, optionValue: variantOption(v).value, label: variantLabel(v),
     })),
   };
 }
@@ -200,14 +201,59 @@ export async function createProduct(payload, { organizationId = null } = {}) {
     `, [org.id, payload.name, slug, payload.description ?? '', payload.category ?? 'Apparel', payload.basePrice, payload.imageUrl ?? '']);
 
     const newId = Number(info.id ?? info.lastInsertRowid);
-    const INSERT_VARIANT = 'INSERT INTO product_variants (product_id, size, color, sku, stock_qty, low_stock_threshold) VALUES (?,?,?,?,?,?)';
-    for (const v of payload.variants ?? []) {
-      await t.run(INSERT_VARIANT, [newId, v.size || 'One Size', v.color || 'Default',
-        `${slug}-${v.size}-${v.color}`.toUpperCase().replace(/\s+/g, '-'), v.stock ?? 0, 10]);
+    const INSERT_VARIANT = 'INSERT INTO product_variants (product_id, size, color, option_type, option_value, sku, stock_qty, low_stock_threshold) VALUES (?,?,?,?,?,?,?,?)';
+    const seen = new Set();
+    for (const raw of payload.variants ?? []) {
+      const v = normalizeVariantInput(raw);
+      const key = `${v.type}:${v.value.toLowerCase()}`;
+      if (seen.has(key)) {
+        throw ApiError.unprocessable(`"${v.value}" is listed twice.`, { variants: `Remove the duplicate ${OPTION_TYPE_LABELS[v.type]} "${v.value}".` });
+      }
+      seen.add(key);
+      const legacy = legacyColumnsFor(v.type, v.value, raw);
+      await t.run(INSERT_VARIANT, [newId, legacy.size, legacy.color, v.type, v.value,
+        await uniqueSku(t, `${slug}-${v.type}-${v.value}`), v.stock, 10]);
     }
     return newId;
   });
   return getProduct(productId, { organizationId });
+}
+
+/**
+ * Validates one variant from the create/update payloads. Accepts the current
+ * shape ({ optionType, optionValue, stock }) and the legacy one ({ size, color, stock })
+ * so older clients and scripts keep working.
+ */
+function normalizeVariantInput(raw) {
+  if (!raw || typeof raw !== 'object') throw ApiError.unprocessable('Invalid variant.', { variants: 'Each variant must have an option type, value and stock.' });
+  let type = raw.optionType ?? null;
+  let value = raw.optionValue ?? null;
+  if (!type && (raw.size || raw.color)) {
+    if (raw.size && raw.size !== 'One Size') { type = 'size'; value = raw.size; }
+    else if (raw.color && raw.color !== 'Default') { type = 'color'; value = raw.color; }
+    else { type = 'size'; value = 'One Size'; }
+  }
+  if (!type) throw ApiError.unprocessable('Select an option type for every variant.', { variants: 'Option Type is required.' });
+  if (!OPTION_TYPES.includes(type)) {
+    throw ApiError.unprocessable(`Unknown option type "${type}".`, { variants: `Option Type must be one of: ${OPTION_TYPES.join(', ')}.` });
+  }
+  value = String(value ?? '').trim();
+  if (!value) throw ApiError.unprocessable('Enter an option value for every variant.', { variants: `${OPTION_TYPE_LABELS[type]} needs a value.` });
+  if (value.length > 40) throw ApiError.unprocessable('Option values must be 40 characters or fewer.', { variants: `"${value}" is too long.` });
+  const stock = Number(raw.stock ?? raw.initialStock ?? 0);
+  if (!Number.isInteger(stock) || stock < 0) {
+    throw ApiError.unprocessable('Initial stock must be a whole number of 0 or more.', { variants: `"${value}": stock cannot be negative.` });
+  }
+  if (stock > 100000) throw ApiError.unprocessable('Initial stock is too large.', { variants: `"${value}": at most 100,000.` });
+  return { type, value, stock };
+}
+
+/** SKU base from slug + option; suffixes -2, -3… on a clash so the UNIQUE never surfaces as a generic 409. */
+async function uniqueSku(t, base) {
+  const clean = String(base).toUpperCase().replace(/\s+/g, '-').replace(/[^A-Z0-9-]/g, '');
+  let sku = clean;
+  for (let n = 2; await t.get('SELECT 1 AS present FROM product_variants WHERE sku = ?', [sku]); n += 1) sku = `${clean}-${n}`;
+  return sku;
 }
 
 export async function updateProduct(id, payload, { organizationId = null } = {}) {
@@ -256,14 +302,54 @@ export async function updateVariantStock(variantId, stock, lowStockThreshold, { 
   return await db().get('SELECT * FROM product_variants WHERE id = ?', [variantId]);
 }
 
-export async function addVariant(productId, { size, color, stock }, { organizationId = null } = {}) {
+export async function addVariant(productId, raw, { organizationId = null } = {}) {
   const params = [productId];
   const scope = scopeClause(organizationId, 'organization_id', params);
-  const product = await db().get(`SELECT slug FROM products WHERE id = ?${scope}`, params);
+  const product = await db().get(`SELECT id, slug FROM products WHERE id = ?${scope}`, params);
   if (!product) throw ApiError.notFound('Product not found.');
-  const sku = `${product.slug}-${size}-${color}`.toUpperCase().replace(/\s+/g, '-');
-  const info = await db().run('INSERT INTO product_variants (product_id, size, color, sku, stock_qty) VALUES (?,?,?,?,?)', [productId, size, color, sku, stock ?? 0]);
-  return getProduct(productId, { organizationId });
+  const v = normalizeVariantInput(raw);
+  await assertNoDuplicateVariant(product.id, v.type, v.value);
+  const legacy = legacyColumnsFor(v.type, v.value, raw);
+  await db().tx(async (t) => {
+    await t.run(
+      'INSERT INTO product_variants (product_id, size, color, option_type, option_value, sku, stock_qty) VALUES (?,?,?,?,?,?,?)',
+      [product.id, legacy.size, legacy.color, v.type, v.value, await uniqueSku(t, `${product.slug}-${v.type}-${v.value}`), v.stock],
+    );
+  });
+  return getProduct(product.id, { organizationId });
+}
+
+async function assertNoDuplicateVariant(productId, type, value) {
+  const rows = await db().all('SELECT * FROM product_variants WHERE product_id = ?', [productId]);
+  const dup = rows.find((r) => { const o = variantOption(r); return o.type === type && o.value.toLowerCase() === value.toLowerCase(); });
+  if (dup) {
+    throw ApiError.unprocessable(`This product already has ${OPTION_TYPE_LABELS[type]} "${variantOption(dup).value}".`, { optionValue: 'This option already exists for the product.' });
+  }
+}
+
+/**
+ * Removes a variant when it is safe to do so: never while an order line
+ * references it (order_items keeps the id for stock restoration), and never
+ * the last remaining variant (a product must have something to sell).
+ * Cart lines referencing it are removed with the variant (CASCADE).
+ */
+export async function deleteVariant(productId, variantId, { organizationId = null } = {}) {
+  const params = [productId];
+  const scope = scopeClause(organizationId, 'organization_id', params);
+  const product = await db().get(`SELECT id FROM products WHERE id = ?${scope}`, params);
+  if (!product) throw ApiError.notFound('Product not found.');
+  const variant = await db().get('SELECT * FROM product_variants WHERE id = ? AND product_id = ?', [variantId, product.id]);
+  if (!variant) throw ApiError.notFound('Variant not found.');
+  const used = await db().get('SELECT COUNT(*) AS n FROM order_items WHERE variant_id = ?', [variant.id]);
+  if (Number(used.n) > 0) {
+    throw ApiError.conflict(`"${variantLabel(variant)}" cannot be removed because ${used.n} order line(s) reference it. Set its stock to 0 instead.`);
+  }
+  const remaining = await db().get('SELECT COUNT(*) AS n FROM product_variants WHERE product_id = ?', [product.id]);
+  if (Number(remaining.n) <= 1) {
+    throw ApiError.conflict('A product needs at least one variant. Add another option before removing this one.');
+  }
+  await db().run('DELETE FROM product_variants WHERE id = ?', [variant.id]);
+  return getProduct(product.id, { organizationId });
 }
 
 // ---------------------------------------------------------------------------
@@ -272,7 +358,7 @@ export async function addVariant(productId, { size, color, stock }, { organizati
 export async function listOrders({ q, status, orgCode, page = 1, limit = 20, organizationId = null }) {
   const where = ['1=1'];
   const params = [];
-  if (q) { where.push('(o.order_code LIKE ? ESCAPE \'\\\' OR u.first_name LIKE ? ESCAPE \'\\\' OR u.last_name LIKE ? ESCAPE \'\\\')'); params.push(likeTerm(q), likeTerm(q), likeTerm(q)); }
+  if (q) { where.push('(o.order_code ILIKE ? ESCAPE \'\\\' OR u.first_name ILIKE ? ESCAPE \'\\\' OR u.last_name ILIKE ? ESCAPE \'\\\')'); params.push(likeTerm(q), likeTerm(q), likeTerm(q)); }
   if (status) { where.push('o.status = ?'); params.push(status); }
   if (orgCode) { where.push('org.code = ?'); params.push(orgCode); }
   if (organizationId !== null && organizationId !== undefined) { where.push('o.organization_id = ?'); params.push(Number(organizationId)); }
@@ -310,7 +396,9 @@ export async function listOrganizations() {
     SELECT o.*,
       (SELECT COUNT(*) FROM users u WHERE u.organization_id = o.id) AS members,
       (SELECT COUNT(*) FROM products p WHERE p.organization_id = o.id AND p.status='active') AS products,
+      (SELECT COUNT(*) FROM products p WHERE p.organization_id = o.id) AS products_total,
       (SELECT COUNT(*) FROM orders ord WHERE ord.organization_id = o.id AND ord.status='completed') AS orders,
+      (SELECT COUNT(*) FROM orders ord WHERE ord.organization_id = o.id) AS orders_total,
       (SELECT u.first_name || ' ' || u.last_name FROM users u
        WHERE u.organization_id = o.id AND u.role='admin' AND u.status='active'
        ORDER BY u.id LIMIT 1) AS leader,
@@ -324,8 +412,11 @@ export async function listOrganizations() {
   `, [])).map((r) => ({
     id: r.id, code: r.code, name: r.name, description: r.description, category: r.category,
     accentColor: r.accent_color, status: r.status, members: r.members, products: r.products,
-    orders: r.orders, leader: r.leader, leaderEmail: r.leader_email ?? null,
-    leaderUserCode: r.leader_user_code ?? null,
+    productsTotal: r.products_total, orders: r.orders, ordersTotal: r.orders_total,
+    leader: r.leader, leaderEmail: r.leader_email ?? null,
+    leaderUserCode: r.leader_user_code ?? null, createdAt: r.created_at,
+    // Anything that makes a permanent delete unsafe (see organizationDependencies).
+    hasRecords: Number(r.members) + Number(r.products_total) + Number(r.orders_total) > 0,
   }));
 }
 
@@ -363,13 +454,113 @@ export async function createOrganization(payload) {
   return (await listOrganizations()).find((o) => o.id === Number(info.lastInsertRowid));
 }
 
+/**
+ * Everything that references an organisation, directly or through its
+ * products/orders. The three *direct* references decide whether a permanent
+ * delete is allowed:
+ *
+ *   users.organization_id     ON DELETE SET NULL  – members would silently lose their organisation
+ *   products.organization_id  ON DELETE CASCADE  – products (and their variants, images, cart
+ *                                                 lines) would be destroyed with it
+ *   orders.organization_id    ON DELETE RESTRICT – the database itself refuses
+ *
+ * So an organisation is deletable only while it is empty. The indirect counts
+ * (variants, images, cart lines, order items) are reported for the operator's
+ * information; they can never be non-zero without their parent being non-zero.
+ * `t` may be a transaction handle so the check and the delete see the same
+ * snapshot (see deleteOrganization).
+ */
+export async function organizationDependencies(id, t = db()) {
+  // Sequential on purpose: inside a transaction these run on one connection.
+  const count = async (sql) => Number((await t.get(sql, [id]))?.n ?? 0);
+  const users = await count('SELECT COUNT(*) AS n FROM users WHERE organization_id = ?');
+  const products = await count('SELECT COUNT(*) AS n FROM products WHERE organization_id = ?');
+  const variants = await count('SELECT COUNT(*) AS n FROM product_variants v JOIN products p ON p.id = v.product_id WHERE p.organization_id = ?');
+  const images = await count('SELECT COUNT(*) AS n FROM product_images i JOIN products p ON p.id = i.product_id WHERE p.organization_id = ?');
+  const cartItems = await count('SELECT COUNT(*) AS n FROM cart_items c JOIN product_variants v ON v.id = c.variant_id JOIN products p ON p.id = v.product_id WHERE p.organization_id = ?');
+  const orders = await count('SELECT COUNT(*) AS n FROM orders WHERE organization_id = ?');
+  const orderItems = await count('SELECT COUNT(*) AS n FROM order_items oi JOIN orders o ON o.id = oi.order_id WHERE o.organization_id = ?');
+  return { users, products, variants, images, cartItems, orders, orderItems };
+}
+
+/** Human-readable reasons a delete is refused; empty when the organisation is empty. */
+export function organizationDeletionBlockers(deps) {
+  const blockers = [];
+  if (deps.users > 0) blockers.push({ key: 'users', count: deps.users, label: 'assigned users (members and organization administrators)' });
+  if (deps.products > 0) blockers.push({ key: 'products', count: deps.products, label: 'products, including archived ones (with their variants, images and cart lines)' });
+  if (deps.orders > 0) blockers.push({ key: 'orders', count: deps.orders, label: 'orders — historical transactions that must be kept' });
+  return blockers;
+}
+
+/** Full record for the details / delete dialog: fields, counts, members, products. */
+export async function getOrganization(id) {
+  const summary = (await listOrganizations()).find((o) => o.id === Number(id));
+  if (!summary) throw ApiError.notFound('Organization not found.');
+  const dependencies = await organizationDependencies(id);
+  const blockers = organizationDeletionBlockers(dependencies);
+  const users = await db().all(`
+    SELECT u.id, u.user_code, u.first_name, u.last_name, u.email, u.role, u.status
+    FROM users u WHERE u.organization_id = ? ORDER BY u.role, u.id LIMIT 100`, [id]);
+  const products = await db().all(`
+    SELECT p.id, p.name, p.slug, p.status, p.base_price, p.created_at
+    FROM products p WHERE p.organization_id = ? ORDER BY p.id DESC LIMIT 100`, [id]);
+  return {
+    ...summary,
+    dependencies,
+    blockers,
+    canDelete: blockers.length === 0,
+    users: users.map((u) => ({ id: u.id, userCode: u.user_code, name: `${u.first_name} ${u.last_name}`, email: u.email, role: u.role, status: u.status })),
+    products: products.map((p) => ({ id: p.id, name: p.name, slug: p.slug, status: p.status, statusLabel: productStatusLabelOf(p.status), price: money(p.base_price), createdAt: p.created_at })),
+  };
+}
+
+/**
+ * Permanent delete of an EMPTY organisation, inside one transaction.
+ *
+ * The row is locked first (SELECT … FOR UPDATE on PostgreSQL; SQLite's
+ * BEGIN IMMEDIATE already holds the write lock) so no order, product or user
+ * assignment can be attached between the dependency check and the DELETE.
+ * The foreign keys remain the final guard: anything the check missed makes the
+ * DELETE itself fail and the transaction roll back — nothing is ever
+ * cascaded. Organisations with records get a 409 that names the records and
+ * offers deactivation instead.
+ */
+export async function deleteOrganization(id) {
+  const lockSql = db().driver === 'postgres'
+    ? 'SELECT id, code, name FROM organizations WHERE id = ? FOR UPDATE'
+    : 'SELECT id, code, name FROM organizations WHERE id = ?';
+  return db().tx(async (t) => {
+    const org = await t.get(lockSql, [id]);
+    if (!org) throw ApiError.notFound('Organization not found.');
+    const dependencies = await organizationDependencies(id, t);
+    const blockers = organizationDeletionBlockers(dependencies);
+    if (blockers.length) {
+      throw ApiError.conflict(
+        'This organization has records that must be preserved, so it cannot be deleted. Deactivate it instead to hide it from the storefront.',
+        { organization: 'Deactivate to hide the organization while keeping every record.', blockers, counts: dependencies, alternative: 'deactivate' },
+      );
+    }
+    const res = await t.run('DELETE FROM organizations WHERE id = ?', [id]);
+    if (res.changes === 0) throw ApiError.notFound('Organization not found.');
+    return { deleted: true, id: org.id, code: org.code, name: org.name };
+  });
+}
+
 // ---------------------------------------------------------------------------
 // Users management
 // ---------------------------------------------------------------------------
-export async function listUsers({ q, role, orgCode, status, page = 1, limit = 20 }) {
+// Sortable columns (whitelist — never interpolated from the request directly).
+const USER_SORTS = {
+  name: 'u.first_name, u.last_name', email: 'u.email', role: 'u.role', status: 'u.status',
+  created: 'u.created_at', lastLogin: 'u.last_login_at', id: 'u.id',
+};
+
+export async function listUsers({ q, role, orgCode, status, page = 1, limit = 20, sort = 'id', dir = 'asc' }) {
+  const direction = String(dir).toLowerCase() === 'desc' ? 'DESC' : 'ASC';
+  const orderBy = `${USER_SORTS[sort] ?? USER_SORTS.id} ${direction}${sort === 'created' ? `, u.id ${direction}` : ''}`;
   const where = ['1=1'];
   const params = [];
-  if (q) { where.push('(u.first_name LIKE ? ESCAPE \'\\\' OR u.last_name LIKE ? ESCAPE \'\\\' OR u.email LIKE ? ESCAPE \'\\\' OR u.user_code LIKE ? ESCAPE \'\\\')'); params.push(likeTerm(q), likeTerm(q), likeTerm(q), likeTerm(q)); }
+  if (q) { where.push('(u.first_name ILIKE ? ESCAPE \'\\\' OR u.last_name ILIKE ? ESCAPE \'\\\' OR u.email ILIKE ? ESCAPE \'\\\' OR u.user_code ILIKE ? ESCAPE \'\\\')'); params.push(likeTerm(q), likeTerm(q), likeTerm(q), likeTerm(q)); }
   if (role) { where.push('u.role = ?'); params.push(role); }
   if (orgCode) { where.push('o.code = ?'); params.push(orgCode); }
   if (status) { where.push('u.status = ?'); params.push(status); }
@@ -379,9 +570,9 @@ export async function listUsers({ q, role, orgCode, status, page = 1, limit = 20
 
   const rows = await db().all(`
     SELECT u.id, u.user_code, u.student_id, u.first_name, u.last_name, u.email, u.role, u.status,
-           u.organization_id, o.code AS org_code, u.last_login_at
+           u.organization_id, o.code AS org_code, u.last_login_at, u.created_at, u.must_change_password
     FROM users u LEFT JOIN organizations o ON o.id = u.organization_id
-    WHERE ${clause} ORDER BY u.id LIMIT ? OFFSET ?
+    WHERE ${clause} ORDER BY ${orderBy} LIMIT ? OFFSET ?
   `, [...params, limit, (page - 1) * limit]);
 
   const stats = await db().get(`
@@ -408,6 +599,7 @@ export async function listUsers({ q, role, orgCode, status, page = 1, limit = 20
       id: r.id, userCode: r.user_code, studentId: r.student_id, firstName: r.first_name, lastName: r.last_name,
       fullName: `${r.first_name} ${r.last_name}`, email: r.email, role: r.role,
       organization: r.org_code, organizationId: r.organization_id, status: r.status, lastLoginAt: r.last_login_at,
+      createdAt: r.created_at, mustChangePassword: Boolean(Number(r.must_change_password ?? 0)),
     })),
     meta: { page, limit, total, totalPages: Math.max(1, Math.ceil(total / limit)) },
   };
@@ -488,7 +680,8 @@ export async function resetUserPassword(id, newPassword) {
   if (user.role === 'super_admin') throw ApiError.forbidden('Super administrator passwords are not reset this way.');
 
   const hash = bcrypt.hashSync(newPassword, 10);
-  await db().run('UPDATE users SET password_hash = ? WHERE id = ?', [hash, id]);
+  // The new password is temporary: the user must set their own at next sign-in.
+  await db().run('UPDATE users SET password_hash = ?, must_change_password = TRUE WHERE id = ?', [hash, id]);
   // Clearing sessions is what makes this a recovery tool rather than a
   // courtesy: whoever held the old password loses access immediately.
   await db().run('DELETE FROM sessions WHERE user_id = ?', [id]);
@@ -520,9 +713,11 @@ export async function createUser(payload) {
       [],
     );
     const userCode = `USR-${String(Number(seq.n)).padStart(4, '0')}`;
+    // must_change_password is BOOLEAN on PostgreSQL and INTEGER on SQLite; the
+    // TRUE literal (SQLite >= 3.23 stores it as 1) is the one form both accept.
     const info = await t.run(`
-      INSERT INTO users (user_code, student_id, first_name, last_name, email, password_hash, role, organization_id, status)
-      VALUES (?,?,?,?,?,?,?,?,?)
+      INSERT INTO users (user_code, student_id, first_name, last_name, email, password_hash, role, organization_id, status, must_change_password)
+      VALUES (?,?,?,?,?,?,?,?,?,TRUE)
     `, [userCode, payload.studentId ?? null, payload.firstName, payload.lastName, payload.email, hash,
       payload.role, org?.id ?? null, payload.status ?? 'active']);
     return { id: Number(info.lastInsertRowid), userCode };

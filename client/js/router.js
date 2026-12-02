@@ -82,6 +82,12 @@ async function render() {
     navigate(auth.user?.role === 'student' ? '/' : '/admin', { replace: true });
     return;
   }
+  // Accounts created or reset by an administrator carry a temporary password
+  // until the owner changes it; every other page is held back until then.
+  if (auth.user?.mustChangePassword && r.requiresAuth && path !== '/change-password') {
+    navigate(`/change-password?next=${encodeURIComponent(path + location.search)}`, { replace: true });
+    return;
+  }
 
   window.scrollTo(0, 0);
   try {

@@ -31,8 +31,17 @@ async function api(path, { method = 'GET', body, token } = {}) {
   return { status: res.status, json: await res.json().catch(() => null) };
 }
 
+// Every sign-in must declare the portal it is for (expectedRole). The seeded
+// staff accounts are listed here; every other seeded account is a student.
+const ROLE_OF = {
+  'ana.delacruz@cics.edu.ph': 'super_admin',
+  'carlos.mendez@cics.edu.ph': 'admin',
+  'marco.alvarez@cics.edu.ph': 'admin',
+};
+const roleFor = (identifier) => ROLE_OF[identifier] ?? 'student';
+
 const login = (identifier, password = SEED_PASSWORD) =>
-  api('/api/auth/login', { method: 'POST', body: { identifier, password } });
+  api('/api/auth/login', { method: 'POST', body: { identifier, password, expectedRole: roleFor(identifier) } });
 
 const browser = await chromium.launch();
 const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });

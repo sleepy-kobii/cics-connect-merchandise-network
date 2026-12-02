@@ -76,6 +76,30 @@ export function getPool() {
   return pool;
 }
 
+/**
+ * Dedicated read-only connection for schema inspections (`db:migrate --check`).
+ * Not the shared pool. `default_transaction_read_only` makes the SERVER reject
+ * every write and every DDL statement ("cannot execute … in a read-only
+ * transaction"), so the caller cannot change the database even by mistake.
+ */
+export async function openPostgresReadonly(connectionString) {
+  const client = new pg.Client({
+    connectionString,
+    ssl: needsSsl(connectionString) ? { rejectUnauthorized: false } : undefined,
+  });
+  await client.connect();
+  await client.query('SET default_transaction_read_only = on');
+  const handle = makeHandle(client);
+  return {
+    driver: 'postgres',
+    all: handle.all,
+    get: handle.get,
+    /** Present only to prove the guarantee in tests; it always throws. */
+    run: handle.run,
+    close: async () => { await client.end(); },
+  };
+}
+
 export async function closePool() {
   if (pool) {
     await pool.end();

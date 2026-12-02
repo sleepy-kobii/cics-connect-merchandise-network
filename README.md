@@ -35,7 +35,7 @@ Staff features:
 - Dashboard KPIs, sales trends, recent orders, and low-stock alerts.
 - Product creation, editing, archiving, variant stock management, and product image upload.
 - Order filtering, status transitions, cancellation/restocking, and CSV export.
-- Organization management for Superadmins.
+- Organization management for Superadmins: create, search/filter, view details (members, merchandise, record counts), edit code/name/category/description/accent colour/status with unique codes, deactivate, and **permanently delete an empty organization** — deletion is refused with the blocking records listed when members, products or orders exist (deactivate instead); history is never cascaded.
 - User creation, profile editing, role/organization assignment, activation, suspension, and password reset for Superadmins.
 - Reports for orders, merchandise, and simulated network data.
 - Simulated network monitoring, device management, topology, IP registry, and incident workflows.
@@ -94,7 +94,7 @@ client/                      Browser application
 database/                    Schemas, seed, reset, migration, and admin scripts
   schema.sql                 SQLite schema
   schema.postgres.sql        PostgreSQL schema
-  schema.mysql.sql           Optional MySQL reference schema
+  migrations.js              Additive, idempotent column/table migrations (both dialects)
 server/                     Express application
   app.js                     Middleware, API mounts, static files, SPA fallback
   index.js                   Local listener and graceful shutdown
@@ -145,7 +145,7 @@ Implemented route groups:
 
 - `GET /api/health` – database reachability and runtime health.
 - `GET /api/setup/status`, `POST /api/setup/superadmin` – one-time setup.
-- `POST /api/auth/login`, `POST /api/auth/register`, `POST /api/auth/logout`, `GET /api/auth/me`, `POST /api/auth/change-password` – authentication.
+- `POST /api/auth/login`, `POST /api/auth/register`, `POST /api/auth/logout`, `GET /api/auth/me`, `POST /api/auth/change-password` – authentication. The login portal (student / admin / super_admin) is enforced server-side (403 `ROLE_MISMATCH`); an account created or reset by a superadmin gets a temporary password and `mustChangePassword: true`, which the router routes to `/change-password` until the password is changed.
 - `GET /api/organizations`, `GET /api/organizations/:code` – public organization catalog data.
 - `GET /api/products`, `GET /api/products/categories`, `GET /api/products/:slug`, `GET /api/products/:slug/related` – catalog data.
 - `GET /api/pickup-locations`, `GET /api/home`, `GET /api/notifications`, `PATCH /api/notifications/:id/read` – student data.
@@ -155,9 +155,11 @@ Implemented route groups:
 - `/api/admin/products`, `/api/admin/products/:id`, `/api/admin/products/:id/variants`, `/api/admin/variants/:id`, `/api/admin/inventory/low-stock` – merchandise and inventory.
 - `/api/admin/orders`, `/api/admin/orders/:id`, `/api/admin/orders/:id/status` – staff order management.
 - `/api/admin/organizations`, `/api/admin/organizations/:id` – Superadmin organization management.
-- `/api/admin/users`, `/api/admin/users/:id`, `/api/admin/users/:id/reset-password` – Superadmin user management.
+- `/api/admin/users` (`sort`, `dir`, `role`, `status`, `organizationId`, `page`), `/api/admin/users/:id`, `/api/admin/users/:id/reset-password` – Superadmin user management; created or reset accounts must change their password at first login.
+- `GET /api/admin/activity-logs` – who changed what (merchandise, orders, users, organizations, pickup locations, network registry), paginated and filterable by action.
+- `GET/POST/PATCH/DELETE /api/admin/pickup-locations`, `GET /api/pickup-locations/:id/availability?date=` – pickup points, instructions and bookable time slots.
 - `GET/POST/DELETE /api/admin/product-images` and `GET /api/admin/product-images/limits` – product image storage.
-- `/api/admin/network/*`, `/api/admin/devices/*`, `/api/admin/incidents/*`, `/api/admin/ip-addresses/*` – Superadmin network management.
+- `/api/admin/network/*` (VLAN registry, topology links, alerts), `/api/admin/devices/*` (plus CSV export), `/api/admin/incidents/*` (create, edit, detail with timeline, acknowledge/resolve with technician and notes, CSV export), `/api/admin/ip-addresses/*` (reserve, assign, release, move) – Superadmin network management.
 - `/api/admin/reports/orders`, `/api/admin/reports/merchandise`, `/api/admin/reports/network`, `/api/admin/reports/export` – reports and CSV export.
 
 The definitive method-level route definitions are in `server/routes/`.
@@ -204,7 +206,7 @@ The application does not use Supabase client credentials in frontend JavaScript.
 
 ## 14. Product image storage
 
-Administrators upload raw JPEG, PNG, or WebP bytes through `POST /api/admin/product-images`. The server limits files to 5 MB, checks magic bytes, uploads under a UUID object name, and returns a public storage URL.
+Administrators upload raw JPEG, PNG, or WebP bytes through `POST /api/admin/product-images`. The server limits files to 4.5 MB (the Vercel request-body ceiling; `GET /api/admin/product-images/limits` publishes `{ maxBytes, formats, configured }` so the form validates with the same number and disables itself when storage is unconfigured), checks magic bytes, uploads under a UUID object name, and returns a public storage URL.
 
 The merchandise form supports preview, progress, replacement, removal, and cleanup of pending or replaced storage objects. If Supabase Storage is not configured, valid uploads return a clear 503 response; invalid images are rejected before storage configuration is checked.
 
@@ -250,6 +252,8 @@ Variable names are defined in `.env.example` and read by `server/config/env.js`.
 | `PORT` | Local HTTP port; defaults to `3000`. |
 | `HOST` | Local bind address; defaults to `0.0.0.0`. |
 | `PG_POOL_MAX` | PostgreSQL pool size; defaults to `3`. |
+| `DB_AUTO_MIGRATE` | `true` (default): every cold start applies the idempotent schema + additive column migrations. `false`: start-up only verifies the schema read-only and refuses to serve (`SCHEMA_BEHIND`) until `npm run db:migrate` has been run. |
+| `CORS_ORIGINS` | Comma-separated browser origins allowed to call the API cross-origin; empty = same-origin only. Never credentialed (Bearer tokens). |
 | `SESSION_TTL_HOURS` | Session lifetime; defaults to 168 hours. |
 | `SEED_PASSWORD` | Local seed password override. Never use for production. |
 | `ADMIN_EMAIL`, `ADMIN_PASSWORD`, `ADMIN_FIRST_NAME`, `ADMIN_LAST_NAME` | Inputs for the one-off `create-admin` script. |
@@ -271,11 +275,24 @@ npm run db:migrate
 npm run db:check
 ```
 
-`db:migrate` applies the idempotent PostgreSQL schema. `db:check` performs read-only connectivity, table, foreign-key, and Superadmin checks. `db:migrate:sqlite-to-pg` is a guarded one-way data migration and should only target a disposable or explicitly approved PostgreSQL database.
+Set `DB_AUTO_MIGRATE=false` to stop cold starts from applying anything: start-up then verifies the schema read-only and answers 503 `SCHEMA_BEHIND` until an operator runs `npm run db:migrate` (the explicit-migration mode described in `PRODUCTION-MIGRATION-PLAN.md`).
+
+**Catalogue vs. demo data.** Two seeders exist and they are different programmes:
+
+| Command | Programme | Writes | Use |
+|---|---|---|---|
+| `npm run seed:catalog` | `database/seed-catalog.js` | organisations + products + variants + bundled image refs — **nothing else** | a brand-new production database, once, after the first migration |
+| `npm run seed` / `npm run reset` | `database/seed.js` | empties every table, then the full demo dataset (17 fake accounts, orders, network inventory) | local development only — refuses to run under `NODE_ENV=production` |
+
+`seed:catalog` is additive and idempotent: it inserts an organisation only when its `code` is missing and a product only when its `slug` is missing, never updates an existing row (prices, descriptions, images, status and stock are left alone), writes variants/images only for products it created in that run, and creates no accounts, orders, carts, sessions, notifications, activity logs, incidents, devices or pickup locations. Under `NODE_ENV=production` it refuses to run unless `--confirm-production` is given; `--dry-run` plans and rolls back; the demo seed's `--force`/`--fresh` are rejected. It never runs on boot, so redeploys cannot reset stock or resurrect archived products. See `PRODUCTION-MIGRATION-PLAN.md` §4.1 for the operator procedure and `tests/catalog-seed.test.js` for the guarantees.
+
+`db:migrate` applies the idempotent PostgreSQL schema — the same DDL every server cold start applies by default (`initDatabase()` → `ensureSchema`). `db:migrate -- --check` is **read-only**: it opens a read-only connection (SQLite `readonly` handle / PostgreSQL `default_transaction_read_only`), never initialises the application database, and prints the missing tables, pending columns, exact DDL, rollback statements and the Row Level Security state of `incident_events`. `db:check` is **not** read-only — it starts the database layer (thereby applying any pending additive migration, like a cold start) and then reports connectivity, tables, foreign keys and the Superadmin count. `db:migrate:sqlite-to-pg` is a guarded one-way data migration and should only target a disposable or explicitly approved PostgreSQL database.
 
 ## 19. Superadmin setup
 
 The production database is intended to begin without accounts. Set `SETUP_TOKEN`, start the application, and open `/setup`.
+
+**Production initialisation order:** `db:migrate` (schema) → `seed:catalog` (merchandise, §18) → deploy → `/setup` (first Super admin) → the Super admin creates the real Admins and organisation-scoped Admins (**Users** page) and the real pickup locations; students register themselves on the sign-in page. No demo account is needed or created at any point.
 
 The setup flow:
 
@@ -320,7 +337,14 @@ npm run test:storage      # Supabase Storage contract using a local stub
 npm run test:migration    # dialect and transaction checks
 npm run test:setup        # scratch PostgreSQL setup flow
 npm run test:postgres     # PostgreSQL concurrency/integration checks
-npm run test:browser      # configured Playwright browser suites
+npm run test:browser      # configured Playwright browser suites (incl. organization CRUD + guarded delete)
+npm run test:regression   # every corrected audit finding
+npm run test:organizations # organization CRUD + deletion safeguards (55 checks)
+npm run test:migrate-check  # db:migrate -- --check is read-only (SQLite always, PostgreSQL if local)
+npm run test:startup-guard # DB_AUTO_MIGRATE=false verify-only start-up (SQLite always, PostgreSQL if local)
+npm run test:security     # CORS/CSP/headers/body limits/401/login rate limit (own servers)
+npm run test:rls          # incident_events Row Level Security + service-role review (local PostgreSQL)
+npm run test:storage:staging  # real Storage path against a STAGING project only (NOT PERFORMED without credentials)
 npm audit                 # dependency advisories
 ```
 
@@ -341,11 +365,12 @@ The current deployment configuration is `vercel.json`:
 Deployment outline:
 
 1. Create a Supabase PostgreSQL database and Storage bucket.
-2. Run `npm run db:migrate` against the approved PostgreSQL target.
-3. Optionally run `npm run seed:catalog` only when catalog seeding is explicitly intended.
+2. Preview the schema plan with `npm run db:migrate -- --check` (read-only), take a Supabase backup, then run `npm run db:migrate` against the approved PostgreSQL target — or let the deployment's first request apply it (see `PRODUCTION-MIGRATION-PLAN.md`).
+3. Initialise the catalogue on the empty database: `npm run seed:catalog -- --dry-run` to preview, then `NODE_ENV=production npm run seed:catalog -- --confirm-production` (additive; never overwrites; no accounts or orders — see §18 and `PRODUCTION-MIGRATION-PLAN.md` §4.1). Re-running on later deployments is harmless but unnecessary.
 4. Configure Vercel environment variables without committing them.
 5. Deploy through the normal Vercel project workflow.
-6. Verify `/api/health`, static assets, login, role permissions, catalog, and Storage uploads.
+6. Create the first Super admin at `/setup` with `SETUP_TOKEN` (one-shot), then verify `/api/health`, the public catalog without logging in, static assets, login, role permissions, and Storage uploads.
+7. Confirm Row Level Security is enabled on every public table in the Supabase dashboard (`incident_events` has RLS and the anon/authenticated privilege revokes declared in `schema.postgres.sql`).
 
 No production deployment is performed by this repository’s scripts.
 
@@ -372,6 +397,9 @@ No production deployment is performed by this repository’s scripts.
 - Review organization-scoped authorization whenever adding a new admin endpoint.
 - Keep password reset and account-status changes Superadmin-only.
 - Review Vercel and Supabase logs for connection failures without copying secrets into issue reports.
+- Cross-origin API access is off unless the origin is listed in `CORS_ORIGINS`; it is never credentialed.
+- `incident_events` is created with Row Level Security enabled (no policies = default deny for `anon`/`authenticated`) and the anon/authenticated privileges revoked; the service-role key bypasses RLS by design and is used only by the Storage service on the server.
+- Organization deletion is blocked by the server whenever members, products or orders exist; the foreign keys remain the final guard.
 
 ## 25. Future improvements
 

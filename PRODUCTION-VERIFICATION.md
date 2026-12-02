@@ -1,5 +1,51 @@
 # CICS Connect — Production Readiness Verification
 
+> **Addendum — 2026-12-01, branch `feature/final-production-fixes`.** This document
+> describes the production deployment as verified at commit `4e5d62f` (main). The
+> audit fixes developed since then live on the development branch and are **not
+> deployed**; see `FINAL-IMPLEMENTATION-REPORT.md` for what changed, the local test
+> evidence, and the exact production migration plan. Two expectations in this file
+> change with that release: the upload size limit is **4.5 MB** (section 3, was
+> 5 MB — a 5 MB file now yields 413), and accounts created or reset by a superadmin
+> are issued a temporary password that must be changed at first login
+> (`users.must_change_password`, section 5).
+>
+> **Second addendum — follow-up commit after independent review (same branch, still not deployed).**
+> Two findings were corrected and re-verified locally: (1) `npm run db:migrate -- --check` is now
+> genuinely read-only (it used to start the database layer, which applies the schema like a cold
+> start; `tests/migrate-check.test.js` proves identical fingerprints before/after on SQLite and
+> PostgreSQL); (2) the new `incident_events` table is created with Row Level Security enabled and
+> anon/authenticated privileges revoked, both declared in `schema.postgres.sql` and proven by
+> `tests/rls.test.js`. The exact production procedure — startup paths, cold-start behaviour, backup,
+> read-only preview, sequence and rollback — is `PRODUCTION-MIGRATION-PLAN.md`. Nothing has been run
+> against production.
+>
+> **Third addendum — finalization pass (same branch, still not deployed).** Five further commits:
+> complete organization CRUD with a guarded permanent delete (refused while members, products or
+> orders exist; deactivation offered instead; activity log), an opt-in `DB_AUTO_MIGRATE=false`
+> verify-only start-up, a case-insensitive search fix for PostgreSQL (the production dialect missed
+> mixed-case queries), `CORS_ORIGINS` actually wired (same-origin only unless listed; never
+> credentialed), a service-role review for the `incident_events` RLS, and a Storage staging
+> procedure/script whose network part is **NOT PERFORMED**. Local results: SQLite 475/475,
+> PostgreSQL 538/538, 25 Playwright suites 487 PASS / 0 FAIL / 6 BLOCKED / 1 skipped. See
+> `FINAL-IMPLEMENTATION-REPORT.md` §4.6 and `CICS-Connect-AUDIT-REPORT.md` §17.
+>
+> **Fourth addendum — catalogue-only production initialisation (same branch, still not deployed).**
+> The deployment story for a brand-new production database was made explicit and tested end to end:
+> a dedicated, additive `npm run seed:catalog` (`database/seed-catalog.js`) installs the 4 student
+> organisations and 12 products (variants with initial stock, bundled images) and **nothing else**;
+> the first Super admin comes from the existing one-shot `/setup` token flow; real Admins are created
+> by the Super admin; students register themselves; the demo dataset (`npm run seed`) is a separate
+> programme that refuses production. The new suite `tests/catalog-seed.test.js` passed **73/73 on
+> SQLite and 73/73 on PostgreSQL 19** (disposable local instance) — including "second run creates
+> no duplicates", "administrator edits, zero stock, deleted variants/images and renamed organisations
+> survive a re-run", "boot never seeds", "no demo accounts at any point". All existing suites were
+> re-run with unchanged counts (api 129, regression 188, organizations 55, management 17, migration 22,
+> storage 3, security 22, migrate-check 43, startup-guard 24, setup 52, postgres 19, rls 28).
+> **Not performed:** any run against the real Supabase database (by instruction), a Vercel deploy,
+> and the Playwright browser suites this round. Details: `FINAL-IMPLEMENTATION-REPORT.md` §4.7,
+> procedure: `PRODUCTION-MIGRATION-PLAN.md` §4.1.
+
 Follow-up to `DELIVERY-REPORT.md`. This round did two things: verified the
 remaining gaps, and fixed the three defects that verification exposed.
 

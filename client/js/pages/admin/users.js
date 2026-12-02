@@ -18,7 +18,27 @@ export async function adminUsersPage({ outlet }) {
     org: '',
     status: '',
     page: 1,
+    sort: 'id',
+    dir: 'asc',
   };
+  const SORTS = [
+    { key: 'name', label: 'User' }, { key: 'email', label: 'Email' }, { key: 'role', label: 'Role' },
+    { key: 'created', label: 'Created' }, { key: 'lastLogin', label: 'Last login' },
+  ];
+  const sortArrow = (key) => (state.sort === key ? (state.dir === 'asc' ? ' ↑' : ' ↓') : '');
+  /** 12-char temporary password: upper, lower, digit and symbol guaranteed, no ambiguous glyphs. */
+  function generatePassword() {
+    const sets = ['ABCDEFGHJKLMNPQRSTUVWXYZ', 'abcdefghijkmnpqrstuvwxyz', '23456789', '!@#$%&*'];
+    const rnd = (n) => crypto.getRandomValues(new Uint32Array(1))[0] % n;
+    const chars = sets.map((set) => set[rnd(set.length)]);
+    const all = sets.join('');
+    while (chars.length < 12) chars.push(all[rnd(all.length)]);
+    for (let i = chars.length - 1; i > 0; i -= 1) {
+      const j = rnd(i + 1);
+      [chars[i], chars[j]] = [chars[j], chars[i]];
+    }
+    return chars.join('');
+  }
 
   outlet.innerHTML = await adminLayout(`
     <div class="page-head">
@@ -45,6 +65,7 @@ export async function adminUsersPage({ outlet }) {
         <option value="">All roles</option>
         <option value="student">Students</option>
         <option value="admin">Administrators</option>
+        <option value="super_admin">Super admins</option>
       </select>
       <select class="select" id="user-org"><option value="">All organizations</option></select>
       <select class="select" id="user-status">
@@ -67,7 +88,7 @@ export async function adminUsersPage({ outlet }) {
   try {
     orgs = await api.get('/admin/organizations');
     outlet.querySelector('#user-org').insertAdjacentHTML('beforeend',
-      orgs.map((o) => `<option value="${esc(o.code)}">${esc(o.code)}</option>`).join(''));
+      orgs.map((o) => `<option value="${esc(o.code)}">${esc(o.code)}${o.status === 'inactive' ? ' (inactive)' : ''}</option>`).join(''));
   } catch { /* non-fatal */ }
 
   const tableEl = outlet.querySelector('#users-table');
@@ -80,6 +101,8 @@ export async function adminUsersPage({ outlet }) {
     if (state.role) query.set('role', state.role);
     if (state.org) query.set('org', state.org);
     if (state.status) query.set('status', state.status);
+    query.set('sort', state.sort);
+    query.set('dir', state.dir);
 
     try {
       const { data, meta } = await api.get(`/admin/users?${query}`);
@@ -110,8 +133,12 @@ export async function adminUsersPage({ outlet }) {
 
       tableEl.innerHTML = `<table class="table">
         <thead><tr>
-          <th>User</th><th>Email</th><th>Role</th><th>Organization</th>
-          <th>Status</th><th>Last login</th><th>Actions</th>
+          ${SORTS.slice(0, 3).map((c) => `<th><button type="button" class="th-sort" data-sort="${c.key}">${c.label}${sortArrow(c.key)}</button></th>`).join('')}
+          <th>Organization</th>
+          <th><button type="button" class="th-sort" data-sort="status">Status${sortArrow('status')}</button></th>
+          <th><button type="button" class="th-sort" data-sort="lastLogin">Last login${sortArrow('lastLogin')}</button></th>
+          <th><button type="button" class="th-sort" data-sort="created">Created${sortArrow('created')}</button></th>
+          <th>Actions</th>
         </tr></thead>
         <tbody>
           ${data.items.map((user) => `<tr>
@@ -129,6 +156,7 @@ export async function adminUsersPage({ outlet }) {
             <td>${esc(user.organization ?? '—')}</td>
             <td><span class="badge ${user.status === 'active' ? 'badge--green' : 'badge--red'}">${esc(user.status)}</span></td>
             <td class="tiny muted nowrap">${user.lastLoginAt ? fmtDate(user.lastLoginAt) : 'Never'}</td>
+            <td class="tiny muted nowrap" title="${esc(user.createdAt ?? '')}">${user.createdAt ? fmtDate(user.createdAt) : '—'}${user.mustChangePassword ? '<br><span class="badge badge--amber">Temporary password</span>' : ''}</td>
             <td><div class="table__actions">
               ${user.role !== 'super_admin'
                 ? `<button class="btn btn--ghost btn--xs" data-role="${user.id}">${iconSvg('edit')} Edit</button>`
@@ -332,6 +360,16 @@ export async function adminUsersPage({ outlet }) {
     load();
   });
 
+  tableEl.addEventListener('click', (event) => {
+    const header = event.target.closest('[data-sort]');
+    if (!header) return;
+    const key = header.dataset.sort;
+    if (state.sort === key) state.dir = state.dir === 'asc' ? 'desc' : 'asc';
+    else { state.sort = key; state.dir = 'asc'; }
+    state.page = 1;
+    load();
+  });
+
   function openCreateUser({ organizationAdmin = false } = {}) {
     const modal = openModal({
       title: organizationAdmin ? 'Create organization admin' : 'Add user',
@@ -348,9 +386,13 @@ export async function adminUsersPage({ outlet }) {
         <div class="field"><label class="field__label">Email</label>
           <input class="input" id="u-email" type="email" required /></div>
         <div class="field"><label class="field__label">Temporary password</label>
-          <input class="input" id="u-pass" type="text" minlength="8"
-                 placeholder="At least 8 characters" autocomplete="new-password" required />
-          <span class="field__hint">At least 8 characters. Share it with the user; they should change it after first sign-in.</span></div>
+          <div style="display:flex;gap:8px">
+            <input class="input" id="u-pass" type="password" minlength="8"
+                   placeholder="At least 8 characters" autocomplete="new-password" required style="flex:1" />
+            <button type="button" class="btn btn--ghost" id="u-pass-toggle" aria-label="Show password" aria-pressed="false">Show</button>
+            <button type="button" class="btn btn--ghost" id="u-pass-generate">Generate</button>
+          </div>
+          <span class="field__hint">At least 8 characters. The user must set their own password at first sign-in.</span></div>
         <div class="form-row">
           <div class="field"><label class="field__label">Role</label>
             <select class="select" id="u-role">
@@ -361,7 +403,7 @@ export async function adminUsersPage({ outlet }) {
           <div class="field"><label class="field__label">Organization</label>
             <select class="select" id="u-org">
               <option value="">${organizationAdmin ? 'Select an organization' : 'None'}</option>
-              ${orgs.map((o) => `<option value="${esc(o.code)}">${esc(o.code)}</option>`).join('')}
+              ${orgs.map((o) => `<option value="${esc(o.code)}" ${o.status === 'inactive' ? 'disabled' : ''}>${esc(o.code)} — ${esc(o.name)}${o.status === 'inactive' ? ' (inactive)' : ''}</option>`).join('')}
             </select></div>
         </div>
         <div class="form-row">
@@ -376,6 +418,22 @@ export async function adminUsersPage({ outlet }) {
                <button class="btn btn--primary" data-act="save">${organizationAdmin ? 'Create organization admin' : 'Create user'}</button>`,
     });
 
+    const passInput = modal.root.querySelector('#u-pass');
+    const passToggle = modal.root.querySelector('#u-pass-toggle');
+    passToggle.addEventListener('click', () => {
+      const show = passInput.type === 'password';
+      passInput.type = show ? 'text' : 'password';
+      passToggle.textContent = show ? 'Hide' : 'Show';
+      passToggle.setAttribute('aria-pressed', String(show));
+      passInput.focus();
+    });
+    modal.root.querySelector('#u-pass-generate').addEventListener('click', () => {
+      passInput.value = generatePassword();
+      passInput.type = 'text';
+      passToggle.textContent = 'Hide';
+      passToggle.setAttribute('aria-pressed', 'true');
+      toast('Temporary password generated — copy it for the user.', 'info');
+    });
     modal.root.querySelector('[data-act="cancel"]').addEventListener('click', modal.close);
     modal.root.querySelector('[data-act="save"]').addEventListener('click', async (event) => {
       const button = event.currentTarget;

@@ -14,6 +14,8 @@ export class ApiError extends Error {
   static badRequest(message, fields) { return new ApiError(400, 'BAD_REQUEST', message, fields); }
   static unauthorized(message = 'Authentication required.') { return new ApiError(401, 'UNAUTHORIZED', message); }
   static forbidden(message = 'You do not have access to this resource.') { return new ApiError(403, 'FORBIDDEN', message); }
+  /** The credentials are valid but belong to a different account type than the sign-in portal chosen. */
+  static roleMismatch(message) { return new ApiError(403, 'ROLE_MISMATCH', message); }
   static notFound(message = 'Resource not found.') { return new ApiError(404, 'NOT_FOUND', message); }
   static conflict(message, fields) { return new ApiError(409, 'CONFLICT', message, fields); }
   static unprocessable(message, fields) { return new ApiError(422, 'VALIDATION_ERROR', message, fields); }

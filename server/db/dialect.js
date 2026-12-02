@@ -15,6 +15,11 @@
  *
  * What does need changing is that Postgres treats `\` as an ordinary
  * character in LIKE by default, which is what we want, so ESCAPE carries it.
+ *
+ * Case sensitivity DOES differ: SQLite's LIKE ignores ASCII case, Postgres's
+ * does not. The services therefore write `ILIKE` for every user-typed search
+ * filter; `toSqlite` turns it back into `LIKE`, which gives both engines the
+ * same case-insensitive behaviour the UI was built against.
  */
 
 /** SQLite `datetime('now')` -> Postgres `now()`. */
@@ -120,6 +125,11 @@ function toNumberedPlaceholders(sql) {
 export function toSqlite(sql) {
   return sql
     .replace(/\bnow\(\)/gi, "datetime('now')")
+    // Postgres `ILIKE` is the case-insensitive LIKE; SQLite's LIKE is already
+    // ASCII case-insensitive, so the two engines behave identically this way.
+    // (Without this the Postgres search filters were case-sensitive and the
+    // storefront/admin search missed "Lace" when the user typed "lace".)
+    .replace(/\bILIKE\b/gi, 'LIKE')
     // SUBSTRING(x FROM n [FOR m]) -> SUBSTR(x, n[, m])
     .replace(/\bSUBSTRING\(([^,()]+?)\s+FROM\s+(\d+)\s+FOR\s+(\d+)\)/gi, 'SUBSTR($1, $2, $3)')
     .replace(/\bSUBSTRING\(([^,()]+?)\s+FROM\s+(\d+)\)/gi, 'SUBSTR($1, $2)')

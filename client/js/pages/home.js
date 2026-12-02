@@ -1,7 +1,8 @@
 import { api } from '../api.js';
-import { esc, fmtMoney, fmtDate, iconSvg, skeletonCards, skeletonKpis, errorBlock, mediaMarkup, emptyState } from '../dom.js';
+import {esc, fmtDate, iconSvg, skeletonCards, skeletonKpis, errorBlock, emptyState} from '../dom.js';
 import { studentLayout, wireLayoutEvents, refreshCartBadge } from '../layouts.js';
 import { openQuickAdd } from '../components/quick-add.js';
+import { productCard } from '../components/product-card.js';
 
 function greeting() {
   const hour = new Date().getHours();
@@ -11,37 +12,12 @@ function greeting() {
 }
 
 const STATUS_META = {
-  processing: { label: 'Processing', icon: 'clock', color: 'var(--blue-600)' },
+  processing: { label: 'Pending', icon: 'clock', color: 'var(--blue-600)' },
   ready_for_pickup: { label: 'Ready for pickup', icon: 'box', color: 'var(--amber-600)' },
-  completed: { label: 'Completed', icon: 'checkCircle', color: 'var(--green-600)' },
+  completed: { label: 'Collected', icon: 'checkCircle', color: 'var(--green-600)' },
   cancelled: { label: 'Cancelled', icon: 'alert', color: 'var(--text-500)' },
 };
 
-function productCard(product) {
-  const outOfStock = product.stockStatus === 'out_of_stock';
-  return `<article class="product-card">
-    <a href="/product/${esc(product.slug)}" data-link class="product-card__media">
-      ${mediaMarkup(product)}
-    </a>
-    <div class="product-card__body">
-      <span class="product-card__org">${esc(product.organization.code)}</span>
-      <a class="product-card__name" href="/product/${esc(product.slug)}" data-link>${esc(product.name)}</a>
-      <div class="product-card__price">${fmtMoney(product.price)}</div>
-      <div class="product-card__meta">
-        <div class="product-card__sizes">
-          ${(product.sizes.length ? product.sizes : ['One size']).slice(0, 4).map((s) => `<span class="size-chip">${esc(s)}</span>`).join('')}
-        </div>
-        <span class="badge ${product.stockStatus === 'in_stock' ? 'badge--green' : product.stockStatus === 'low_stock' ? 'badge--amber' : 'badge--gray'}">
-          ${product.stockStatus === 'in_stock' ? 'In stock' : product.stockStatus === 'low_stock' ? `Low · ${product.stock}` : 'Out of stock'}
-        </span>
-      </div>
-      <button class="btn btn--primary btn--sm btn--block product-card__cta" data-add="${product.id}"
-        ${outOfStock ? 'disabled' : ''}>
-        ${outOfStock ? 'Out of stock' : 'Add to Cart'}
-      </button>
-    </div>
-  </article>`;
-}
 
 export async function homePage({ outlet }) {
   outlet.innerHTML = studentLayout(`

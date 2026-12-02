@@ -6,6 +6,9 @@ import { ApiError } from '../utils/ApiError.js';
 
 const SESSION_TTL_MS = config.sessionTtlHours * 60 * 60 * 1000;
 
+/** Human name of each account type, used in the role-mismatch message. */
+const PORTAL_LABEL = { student: 'Student', admin: 'Admin', super_admin: 'Superadmin' };
+
 
 function publicUser(row) {
   return {
@@ -22,6 +25,9 @@ function publicUser(row) {
     status: row.status,
     mobileNumber: row.mobile_number,
     lastLoginAt: isoText(row.last_login_at),
+    // Accounts created or reset by an administrator start with a temporary
+    // password; the client forces a change until the user sets their own.
+    mustChangePassword: Boolean(Number(row.must_change_password ?? 0)),
   };
 }
 
@@ -47,7 +53,7 @@ export async function pruneExpiredSessions() {
   return result.changes ?? 0;
 }
 
-export async function login({ identifier, password }) {
+export async function login({ identifier, password, expectedRole }) {
   const user = await db().get(`${USER_SELECT} WHERE u.email = ? OR u.student_id = ?`, [identifier, identifier]);
 
   // Always run a comparison to keep timing consistent for unknown accounts.
@@ -55,6 +61,17 @@ export async function login({ identifier, password }) {
   const valid = bcrypt.compareSync(password, hash);
 
   if (!user || !valid) throw ApiError.unauthorized('Incorrect email/student ID or password.');
+
+  // Portal separation. The Student / Admin / Superadmin selector on the sign-in
+  // page decides which account type is expected, and the server — not the UI —
+  // enforces it. The check runs only after the password has been verified, so
+  // the response can never be used to learn which role an address has without
+  // knowing its password.
+  if (expectedRole && expectedRole !== user.role) {
+    throw ApiError.roleMismatch(
+      `This is a ${PORTAL_LABEL[user.role]} account. Sign in through the ${PORTAL_LABEL[user.role]} portal.`,
+    );
+  }
   if (user.status !== 'active') throw ApiError.forbidden('This account is suspended. Contact the CICS administrator.');
 
   const token = randomBytes(32).toString('hex');
@@ -111,7 +128,7 @@ export async function changePassword(userId, { currentPassword, newPassword }) {
   if (!bcrypt.compareSync(currentPassword, row.password_hash)) {
     throw ApiError.unprocessable('Current password is incorrect.', { currentPassword: 'Incorrect.' });
   }
-  await db().run('UPDATE users SET password_hash = ? WHERE id = ?', [bcrypt.hashSync(newPassword, 10), userId]);
+  await db().run('UPDATE users SET password_hash = ?, must_change_password = FALSE WHERE id = ?', [bcrypt.hashSync(newPassword, 10), userId]);
 }
 
 export { publicUser };

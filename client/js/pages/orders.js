@@ -3,6 +3,7 @@ import {
   esc, fmtMoney, fmtDate, fmtRelative, iconSvg, loadingBlock, errorBlock, emptyState, mediaMarkup, toast,
 } from '../dom.js';
 import { studentLayout, wireLayoutEvents } from '../layouts.js';
+import { orderStatusLabel } from '../labels.js';
 
 const STATUS_BADGE = {
   processing: 'badge--blue',
@@ -11,12 +12,8 @@ const STATUS_BADGE = {
   cancelled: 'badge--gray',
 };
 
-const JOURNEY = [
-  { status: 'processing', label: 'Order placed', note: 'Your order was received by the student organization.' },
-  { status: 'ready_for_pickup', label: 'Processing', note: 'Being processed by the student organization.' },
-  { status: 'ready_for_pickup', label: 'Ready for pickup', note: 'Bring your student ID to the pickup counter.' },
-  { status: 'completed', label: 'Completed', note: 'Picked up at the counter.' },
-];
+// Pickup workflow as the student reads it: Pending → Ready for pickup → Collected.
+// `processing` is the stored value for "Pending".
 
 export function orderListPage({ outlet }) {
   outlet.innerHTML = studentLayout(`
@@ -32,9 +29,9 @@ export function orderListPage({ outlet }) {
       </div>
       <div class="tabs" id="order-tabs">
         <button class="tab is-active" data-filter="">All orders</button>
-        <button class="tab" data-filter="processing">Processing</button>
+        <button class="tab" data-filter="processing">Pending</button>
         <button class="tab" data-filter="ready_for_pickup">Ready for pickup</button>
-        <button class="tab" data-filter="completed">Completed</button>
+        <button class="tab" data-filter="completed">Collected</button>
         <button class="tab" data-filter="cancelled">Cancelled</button>
       </div>
       <div id="orders-list">${loadingBlock('Loading orders…')}</div>
@@ -109,7 +106,12 @@ export async function orderTrackingPage({ outlet, params }) {
   wireLayoutEvents(outlet);
 
   const container = outlet.querySelector('.container');
-  const justPlaced = new URLSearchParams(location.search).get('placed') === '1';
+  const query = new URLSearchParams(location.search);
+  const justPlaced = query.get('placed') === '1';
+  // A cart spanning several organizations is checked out as one order per
+  // organization; the confirmation lists every order code that was created.
+  // (`params` is the route match { code }; the sibling codes travel in the query string.)
+  const siblingCodes = (query.get('codes') ?? '').split(',').map((c) => c.trim()).filter(Boolean);
 
   let order;
   try {
@@ -126,11 +128,19 @@ export async function orderTrackingPage({ outlet, params }) {
     if (!historyByStatus[entry.status]) historyByStatus[entry.status] = entry;
   }
 
+  const STEP_NOTES = {
+    processing: 'Your order was received and is pending preparation.',
+    ready_for_pickup: 'Bring your student ID (or a photo of it) to the pickup counter.',
+    completed: 'Order collected at the pickup counter.',
+  };
+  // Four stages: the "placed" event, then one per status using the display
+  // labels (Pending / Ready for Pickup / Collected). The underlying status
+  // values are unchanged.
   const steps = [
     { key: 'processing', label: 'Order placed', note: historyByStatus.processing?.note ?? 'Order received.' },
-    { key: 'processing2', label: 'Processing', note: 'Being processed by the student organization.' },
-    { key: 'ready_for_pickup', label: 'Ready for pickup', note: 'Bring your student ID to the counter.' },
-    { key: 'completed', label: 'Completed', note: 'Picked up at the counter.' },
+    { key: 'processing2', label: orderStatusLabel('processing'), note: STEP_NOTES.processing },
+    { key: 'ready_for_pickup', label: orderStatusLabel('ready_for_pickup'), note: historyByStatus.ready_for_pickup?.note || STEP_NOTES.ready_for_pickup },
+    { key: 'completed', label: orderStatusLabel('completed'), note: historyByStatus.completed?.note || STEP_NOTES.completed },
   ];
 
   const rank = { processing: 1, ready_for_pickup: 2, completed: 3, cancelled: 0 };
@@ -139,7 +149,12 @@ export async function orderTrackingPage({ outlet, params }) {
 
   container.innerHTML = `
     ${justPlaced ? `<div class="alert alert--info">${iconSvg('checkCircle')}
-      <span><strong>Order placed successfully.</strong> Keep your order code — you will need it at the pickup counter.</span></div>` : ''}
+      <span><strong>${siblingCodes.length > 1 ? `${siblingCodes.length} orders placed successfully` : 'Order placed successfully'}.</strong>
+        ${siblingCodes.length > 1
+          ? `Your cart contained items from ${siblingCodes.length} organizations, so one order was created for each:
+             ${siblingCodes.map((code) => `<a href="/orders/${encodeURIComponent(code)}" data-link style="font-weight:700">${esc(code)}</a>`).join(', ')}. `
+          : 'Keep your order code — '}
+        You will need each order code at the pickup counter.</span></div>` : ''}
 
     <div class="track-head">
       <div style="flex:1;min-width:220px">
@@ -166,6 +181,11 @@ export async function orderTrackingPage({ outlet, params }) {
         <span><span class="track-chip__label">Pickup location</span>
           <span class="track-chip__value">${esc(order.pickup.name)}</span></span>
       </div>
+      ${order.pickupDate ? `<div class="track-chip">
+        <span class="track-chip__icon">${iconSvg('clock')}</span>
+        <span><span class="track-chip__label">Pickup schedule</span>
+          <span class="track-chip__value">${esc(order.pickupDate)}${order.pickupTimeSlot ? ` · ${esc(order.pickupTimeSlot)}` : ''}</span></span>
+      </div>` : ''}
       <div class="track-chip">
         <span class="track-chip__icon">${iconSvg('receipt')}</span>
         <span><span class="track-chip__label">Total</span>
@@ -183,7 +203,7 @@ export async function orderTrackingPage({ outlet, params }) {
           <div class="timeline">
             ${steps.map((step) => {
               const done = currentRank >= (stepRank[step.key] ?? 0);
-              const entry = historyByStatus[step.key === 'processing2' ? 'processing' : step.key];
+              const entry = historyByStatus[step.key];
               return `<div class="timeline__item ${done ? 'is-done' : ''}">
                 <span class="timeline__dot">${done ? iconSvg('check') : ''}</span>
                 <div class="timeline__title">${esc(step.label)}

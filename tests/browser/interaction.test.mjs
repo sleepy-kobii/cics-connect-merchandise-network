@@ -37,10 +37,14 @@ page.on('console', (m) => {
   problems.push(`CONSOLE: ${text.slice(0, 160)}`);
 });
 
-async function login(email) {
+// The login page separates portals (Student is the default tab) and the server
+// rejects a credentials/portal mismatch with 403 ROLE_MISMATCH, so the portal
+// must be chosen for staff accounts exactly as a person would.
+async function login(email, role = 'student') {
   await page.goto(`${BASE}/login`, { waitUntil: 'networkidle' });
   await page.evaluate(() => localStorage.clear()).catch(() => {});
   await page.goto(`${BASE}/login`, { waitUntil: 'networkidle' });
+  if (role !== 'student') await page.click(`[data-role-tab="${role}"]`);
   await page.fill('#identifier', email);
   await page.fill('#password', PW);
   await Promise.all([
@@ -194,7 +198,7 @@ check('logout returns to login', /\/login/.test(page.url()), page.url());
 // This flow walks the whole admin console, including the super-admin-only
 // network and user pages, so it signs in as the super admin. The regular-admin
 // boundary is covered in admin-tier.mjs and tests/api.test.js.
-await login('ana.delacruz@cics.edu.ph');
+await login('ana.delacruz@cics.edu.ph', 'super_admin');
 check('admin login lands in admin', page.url().includes('/admin'), page.url());
 
 // Dashboard range selector
@@ -249,6 +253,9 @@ if (await addProduct.count()) {
   if (await catSelect.count()) await catSelect.fill('Apparel');
   const descField = page.locator('#p-desc');
   if (await descField.count()) await descField.fill('Temporary product created by automated QA.');
+  // a product needs at least one option (one option of one option type)
+  const optionValue = page.locator('#variant-rows .variant-row [data-vvalue]').first();
+  if (await optionValue.count()) await optionValue.fill('M');
   await page.screenshot({ path: `${OUT}/flow-product-modal.png` });
   await page.locator('.modal [data-act="save"]').click();
   await page.waitForTimeout(1400);
@@ -281,10 +288,13 @@ const ackBtn = page.locator('[data-act="acknowledged"]').first();
 if (await ackBtn.count()) {
   await ackBtn.click();
   const confirmBtn = page.locator('.modal [data-act="ok"], .modal [data-act="confirm"]');
-  if (await confirmBtn.count()) await confirmBtn.click();
-  await page.waitForTimeout(1400);
+  await confirmBtn.first().waitFor({ state: 'visible', timeout: 5000 }).catch(() => {});
+  if (await confirmBtn.count()) await confirmBtn.first().click();
+  // the dialog must close on success and the row must change status
+  await page.locator('.modal-backdrop').first().waitFor({ state: 'detached', timeout: 8000 }).catch(() => {});
+  const stillOpen = await page.locator('.modal-backdrop').count();
   const body = await page.textContent('body');
-  check('incident acknowledged via workflow', /acknowledged/i.test(body));
+  check('incident acknowledged via workflow', /acknowledged/i.test(body) && !stillOpen, stillOpen ? 'dialog still open' : 'row + KPIs updated');
   await page.screenshot({ path: `${OUT}/flow-incident-ack.png` });
 } else {
   check('incident acknowledge available', false, 'no open incident button');

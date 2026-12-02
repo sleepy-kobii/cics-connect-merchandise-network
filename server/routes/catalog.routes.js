@@ -2,8 +2,10 @@ import { Router } from 'express';
 import { asyncHandler, ok } from '../utils/http.js';
 import { requireAuth } from '../middleware/auth.js';
 import { pagination } from '../utils/validate.js';
+import { ApiError } from '../utils/ApiError.js';
 import * as catalog from '../services/catalog.service.js';
 import * as orders from '../services/order.service.js';
+import * as pickup from '../services/pickup.service.js';
 import { db } from '../db/index.js';
 
 const router = Router();
@@ -32,7 +34,15 @@ router.get('/products/:slug', asyncHandler(async (req, res) => ok(res, await cat
 
 router.get('/products/:slug/related', asyncHandler(async (req, res) => ok(res, await catalog.getRelatedProducts(req.params.slug))));
 
-router.get('/pickup-locations', asyncHandler(async (_req, res) => ok(res, await catalog.listPickupLocations())));
+router.get('/pickup-locations', asyncHandler(async (_req, res) => ok(res, await pickup.listActiveLocations())));
+
+// Which dates/slots a student may pick for a location (read-only; checkout
+// re-validates everything server-side).
+router.get('/pickup-locations/:id/availability', asyncHandler(async (req, res) => {
+  const id = Number.parseInt(req.params.id, 10);
+  if (!Number.isInteger(id) || id < 1) throw ApiError.badRequest('Invalid pickup location.');
+  ok(res, await pickup.getAvailability(id, typeof req.query.date === 'string' ? req.query.date.slice(0, 10) : null));
+}));
 
 // Student home aggregate used by the Home screen.
 router.get('/home', requireAuth, asyncHandler(async (req, res) => {

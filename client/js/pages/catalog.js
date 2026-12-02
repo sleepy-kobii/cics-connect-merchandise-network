@@ -1,10 +1,16 @@
 import { api } from '../api.js';
 import {
-  esc, fmtMoney, iconSvg, skeletonCards, errorBlock, emptyState, mediaMarkup,
-  debounce, qs,
+  esc,
+  iconSvg,
+  skeletonCards,
+  errorBlock,
+  emptyState,
+  debounce,
+  qs,
 } from '../dom.js';
 import { studentLayout, wireLayoutEvents, refreshCartBadge } from '../layouts.js';
 import { openQuickAdd } from '../components/quick-add.js';
+import { productCard } from '../components/product-card.js';
 
 const SORTS = [
   { value: 'featured', label: 'Featured first' },
@@ -14,31 +20,7 @@ const SORTS = [
   { value: 'name', label: 'Name A–Z' },
 ];
 
-function productCard(product) {
-  const outOfStock = product.stockStatus === 'out_of_stock';
-  return `<article class="product-card">
-    <a href="/product/${esc(product.slug)}" data-link class="product-card__media">${mediaMarkup(product)}</a>
-    <div class="product-card__body">
-      <span class="product-card__org">${esc(product.organization.code)}</span>
-      <a class="product-card__name" href="/product/${esc(product.slug)}" data-link>${esc(product.name)}</a>
-      <div class="product-card__price">${fmtMoney(product.price)}</div>
-      <div class="product-card__meta">
-        <div class="product-card__sizes">
-          ${(product.sizes.length ? product.sizes : ['One size']).slice(0, 4)
-            .map((s) => `<span class="size-chip">${esc(s)}</span>`).join('')}
-        </div>
-        <span class="badge ${product.stockStatus === 'in_stock' ? 'badge--green'
-          : product.stockStatus === 'low_stock' ? 'badge--amber' : 'badge--gray'}">
-          ${product.stockStatus === 'in_stock' ? 'In stock'
-            : product.stockStatus === 'low_stock' ? `Low · ${product.stock}` : 'Out of stock'}
-        </span>
-      </div>
-      <button class="btn btn--primary btn--sm btn--block product-card__cta" data-add="${product.id}"
-        ${outOfStock ? 'disabled' : ''}>${outOfStock ? 'Out of stock' : 'Add to Cart'}</button>
-    </div>
-  </article>`;
-}
-
+// Card markup is shared with the checkout recommendations.
 export async function catalogPage({ outlet }) {
   const params = new URLSearchParams(location.search);
   const state = {

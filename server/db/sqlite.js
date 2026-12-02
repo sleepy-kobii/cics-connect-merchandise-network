@@ -13,13 +13,15 @@ import { config } from '../config/env.js';
 
 let instance = null;
 
-function open(dbPath) {
+function open(dbPath, { applySchema = true } = {}) {
   if (instance) return instance;
   mkdirSync(dirname(dbPath), { recursive: true });
   const db = new Database(dbPath);
   db.pragma('journal_mode = WAL');
   db.pragma('foreign_keys = ON');
-  db.exec(readFileSync(join(config.root, 'database', 'schema.sql'), 'utf8'));
+  // With DB_AUTO_MIGRATE=false the file is opened WITHOUT creating tables:
+  // start-up verifies the schema instead (see verifySchema in db/index.js).
+  if (applySchema) db.exec(readFileSync(join(config.root, 'database', 'schema.sql'), 'utf8'));
   instance = db;
   return db;
 }
@@ -65,8 +67,28 @@ function makeHandle(db) {
   };
 }
 
-export function createSqliteAdapter(dbPath) {
-  const db = open(dbPath);
+/**
+ * Read-only connection for inspections that must never change the database
+ * (`npm run db:migrate -- --check`). Unlike `open()` it executes no schema and
+ * no pragmas, does not register the shared instance, and opens SQLite in
+ * readonly mode, so the driver itself rejects every write (SQLITE_READONLY)
+ * even if a caller has a bug. The file must already exist.
+ */
+export function openSqliteReadonly(dbPath) {
+  const db = new Database(dbPath, { readonly: true, fileMustExist: true });
+  const handle = makeHandle(db);
+  return {
+    driver: 'sqlite',
+    all: handle.all,
+    get: handle.get,
+    /** Present only to prove the guarantee in tests; it always throws. */
+    run: handle.run,
+    close() { db.close(); },
+  };
+}
+
+export function createSqliteAdapter(dbPath, { applySchema = true } = {}) {
+  const db = open(dbPath, { applySchema });
   const handle = makeHandle(db);
 
   return {

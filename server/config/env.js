@@ -29,6 +29,16 @@ export const config = {
   dbPath: read(process.env, 'DB_PATH', join(ROOT, 'data', 'cics-connect.db')),
   pgPoolMax: Number(read(process.env, 'PG_POOL_MAX', 3)),
 
+  /**
+   * Who applies schema changes. `true` (default, the behaviour every earlier
+   * release had): every cold start brings the database up to date with the
+   * idempotent schema file and the additive column migrations. `false`: the
+   * application never issues DDL — start-up only VERIFIES the schema (read-
+   * only) and refuses to serve until an operator has run `npm run db:migrate`.
+   * Set it to false to separate production migrations from ordinary start-up.
+   */
+  autoMigrate: bool(process.env.DB_AUTO_MIGRATE, true),
+
   sessionTtlHours: Number(read(process.env, 'SESSION_TTL_HOURS', 24 * 7)),
 
   /** Seed data password. Only the seeder reads this; never used at runtime. */

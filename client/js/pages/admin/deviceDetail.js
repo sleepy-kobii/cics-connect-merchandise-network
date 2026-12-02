@@ -3,6 +3,7 @@ import {
   esc, fmtDate, fmtRelative, iconSvg, errorBlock, loadingBlock, toast, openModal, confirmDialog,
 } from '../../dom.js';
 import { adminLayout, wireLayoutEvents } from '../../layouts.js';
+import { fetchVlans, vlanOptions } from '../../components/network-options.js';
 import { barChart } from '../../charts.js';
 
 const STATUS_BADGE = { online: 'badge--green', offline: 'badge--red', maintenance: 'badge--amber' };
@@ -153,10 +154,11 @@ export async function adminDeviceDetailPage({ outlet, params }) {
     body.querySelector('#run-diag')?.addEventListener('click', () => {
       toast('Running diagnostics…');
       setTimeout(() => {
+        // No probing is possible from the browser: this restates the stored status.
         const healthy = device.status === 'online';
         toast(healthy
-          ? 'Diagnostics complete: no faults detected.'
-          : `Diagnostics complete: ${device.hostname} is ${device.status}. Escalating to incidents recommended.`,
+          ? 'Diagnostics (simulated): stored status is online — no faults recorded.'
+          : `Diagnostics (simulated): stored status is ${device.status}. Report an incident to escalate.`,
         healthy ? 'success' : 'error');
       }, 900);
     });
@@ -180,22 +182,37 @@ export async function adminDeviceDetailPage({ outlet, params }) {
             <div class="field"><label class="field__label">Location</label>
               <input class="input" id="ed-location" value="${esc(device.location)}" /></div>
           </div>
+          <div class="form-row">
+            <div class="field"><label class="field__label">VLAN</label>
+              <select class="select" id="ed-vlan"><option value="">Loading…</option></select>
+              <span class="field__hint">From the VLAN registry. Leave as "No VLAN" to detach the device.</span></div>
+            <div class="field"><label class="field__label">Serial number</label>
+              <input class="input" id="ed-serial" value="${esc(device.serialNumber ?? '')}" /></div>
+          </div>
           <div id="ed-alert"></div>
         </form>`,
         footer: `<button class="btn btn--ghost" data-act="cancel">Cancel</button>
                  <button class="btn btn--primary" data-act="save">Save changes</button>`,
       });
 
+      // VLAN choices come from the registry; the current assignment is preselected.
+      fetchVlans().then((vlans) => {
+        const select = modal.root.querySelector('#ed-vlan');
+        if (select) select.innerHTML = vlanOptions(vlans, device.vlanId ?? '');
+      });
       modal.root.querySelector('[data-act="cancel"]').addEventListener('click', modal.close);
       modal.root.querySelector('[data-act="save"]').addEventListener('click', async (event) => {
         const button = event.currentTarget;
         button.disabled = true;
         try {
+          const vlanValue = modal.root.querySelector('#ed-vlan').value;
           await api.patch(`/admin/devices/${device.id}`, {
             deviceName: modal.root.querySelector('#ed-name').value.trim(),
             status: modal.root.querySelector('#ed-status').value,
             model: modal.root.querySelector('#ed-model').value.trim(),
             location: modal.root.querySelector('#ed-location').value.trim(),
+            serialNumber: modal.root.querySelector('#ed-serial').value.trim(),
+            vlanId: vlanValue === '' ? null : Number(vlanValue),
           });
           toast('Device updated.', 'success');
           modal.close();

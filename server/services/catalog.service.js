@@ -1,6 +1,7 @@
 import { db } from '../db/index.js';
 import { ApiError } from '../utils/ApiError.js';
 import { likeTerm } from '../utils/validate.js';
+import { variantOption, variantLabel, pickerGroups } from './helpers.js';
 
 export function money(cents) { return Number(cents ?? 0) / 100; }
 
@@ -42,9 +43,11 @@ function toCard(row, variants = []) {
     organization: { id: row.organization_id, code: row.org_code, name: row.org_name, accentColor: row.accent_color },
     stock: row.total_stock,
     stockStatus: stockStatus(row.total_stock, row.threshold),
-    sizes: [...new Set(variants.filter((v) => v.size !== 'One Size').map((v) => v.size))],
-    colors: [...new Set(variants.map((v) => v.color))],
-    isOneSize: variants.length > 0 && variants.every((v) => v.size === 'One Size'),
+    sizes: [...new Set(variants.map(variantOption).filter((o) => o.type === 'size' && o.value !== 'One Size').map((o) => o.value))],
+    // Colours come from the legacy column: option-typed colour rows store their value there too, and legacy size×colour rows carry both.
+    colors: [...new Set(variants.map((v) => v.color).filter((c) => c && c !== 'Default'))],
+    isOneSize: variants.length > 0 && variants.every((v) => { const o = variantOption(v); return o.type === 'size' && o.value === 'One Size'; }),
+    pickers: pickerGroups(variants),
   };
 }
 
@@ -61,7 +64,7 @@ export async function listProducts({ q, org, category, availability, sort = 'fea
   const where = ["p.status = 'active'", "o.status = 'active'"];
   const params = [];
 
-  if (q) { where.push('(p.name LIKE ? ESCAPE \'\\\' OR p.description LIKE ? ESCAPE \'\\\' OR o.code LIKE ? ESCAPE \'\\\')'); params.push(likeTerm(q), likeTerm(q), likeTerm(q)); }
+  if (q) { where.push('(p.name ILIKE ? ESCAPE \'\\\' OR p.description ILIKE ? ESCAPE \'\\\' OR o.code ILIKE ? ESCAPE \'\\\')'); params.push(likeTerm(q), likeTerm(q), likeTerm(q)); }
   if (org) { where.push('o.code = ?'); params.push(org); }
   if (category) { where.push('p.category = ?'); params.push(category); }
 
@@ -90,7 +93,7 @@ export async function listProducts({ q, org, category, availability, sort = 'fea
     const ids = paged.map((r) => r.id);
     const placeholders = ids.map(() => '?').join(',');
     const variants = await db().all(
-      `SELECT product_id, size, color, stock_qty FROM product_variants WHERE product_id IN (${placeholders})`,
+      `SELECT product_id, size, color, option_type, option_value, stock_qty FROM product_variants WHERE product_id IN (${placeholders})`,
       ids,
     );
     for (const v of variants) {
@@ -117,7 +120,7 @@ export async function getProductBySlug(slug) {
   if (!row) throw ApiError.notFound('Product not found.');
 
   const variants = await db().all(
-    'SELECT id, size, color, sku, stock_qty, low_stock_threshold FROM product_variants WHERE product_id = ? ORDER BY id',
+    'SELECT id, size, color, option_type, option_value, sku, stock_qty, low_stock_threshold FROM product_variants WHERE product_id = ? ORDER BY id',
     [row.id],
   );
 
@@ -129,8 +132,9 @@ export async function getProductBySlug(slug) {
   // Same contract as toCard(): the sentinel 'One Size' is presentational and
   // must never leak into `sizes`, or the client would render a one-option size
   // picker for products that have no sizes at all.
-  const sizes = [...new Set(variants.filter((v) => v.size !== 'One Size').map((v) => v.size))];
-  const colors = [...new Set(variants.map((v) => v.color))];
+  const sizes = [...new Set(variants.map(variantOption).filter((o) => o.type === 'size' && o.value !== 'One Size').map((o) => o.value))];
+  const colors = [...new Set(variants.map((v) => v.color).filter((c) => c && c !== 'Default'))];
+  const pickers = pickerGroups(variants);
 
   return {
     ...toCard(row, variants),
@@ -138,8 +142,10 @@ export async function getProductBySlug(slug) {
     images: images.length ? images : [row.image_url],
     sizes,
     colors,
+    pickers,
     variants: variants.map((v) => ({
       id: v.id, size: v.size, color: v.color, sku: v.sku, stock: v.stock_qty,
+      optionType: variantOption(v).type, optionValue: variantOption(v).value, label: variantLabel(v),
     })),
     maxQty: Math.min(10, Math.max(1, row.total_stock)),
   };
@@ -161,7 +167,7 @@ export async function getRelatedProducts(slug, limit = 4) {
     LIMIT ?
   `, [base.id, base.organization_id, base.category, base.organization_id, limit]);
   const variants = await db().all(
-    `SELECT product_id, size, color, stock_qty FROM product_variants
+    `SELECT product_id, size, color, option_type, option_value, stock_qty FROM product_variants
      WHERE product_id IN (${rows.map(() => '?').join(',') || 'NULL'})`,
     rows.map((r) => r.id),
   );
@@ -171,10 +177,6 @@ export async function getRelatedProducts(slug, limit = 4) {
     byProduct.get(v.product_id).push(v);
   }
   return rows.map((r) => toCard(r, byProduct.get(r.id) ?? []));
-}
-
-export async function listPickupLocations() {
-  return db().all("SELECT id, name, building, room, open_hours AS openHours FROM pickup_locations WHERE status = 'active' ORDER BY id", []);
 }
 
 export async function getOrganizationByCode(code) {

@@ -1,5 +1,5 @@
 import { api } from '../../api.js';
-import { esc, fmtDate, fmtRelative, iconSvg, errorBlock, toast } from '../../dom.js';
+import { esc, fmtDate, fmtRelative, iconSvg, errorBlock, toast, confirmDialog } from '../../dom.js';
 import { adminLayout, wireLayoutEvents } from '../../layouts.js';
 import { groupedBarChart, donutChart, horizontalBars } from '../../charts.js';
 
@@ -16,8 +16,8 @@ export async function adminMonitoringPage({ outlet }) {
       </div>
     </div>
     <div class="alert alert--info">${iconSvg('alert')}
-      <span><strong>Simulated telemetry.</strong> Metrics on this page are generated sample data for the
-      academic deployment, not live SNMP polling of physical hardware.</span></div>
+      <span><strong>Simulated telemetry.</strong> Metrics on this page are stored sample data for the
+      academic deployment, not live SNMP polling of physical hardware. Packet loss is not measured.</span></div>
     <div id="mon-body"><div class="loading-block"><div class="spinner"></div><span>Loading monitoring data…</span></div></div>
   `, 'Network monitoring');
   wireLayoutEvents(outlet, { isAdmin: true });
@@ -44,6 +44,8 @@ export async function adminMonitoringPage({ outlet }) {
       const incidentsItems = incidents?.items ?? [];
 
       const copy = statusCopy[summary.health] ?? statusCopy.operational_with_exceptions;
+      const warnings = alerts.filter((a) => a.kind === 'metric');
+      const latest = traffic.at(-1);
 
       body.innerHTML = `
         <div class="kpi-grid">
@@ -63,6 +65,10 @@ export async function adminMonitoringPage({ outlet }) {
             <span class="kpi__icon kpi__icon--amber">${iconSvg('settings')}</span></div>
             <div class="kpi__value">${summary.maintenance}</div>
             <div class="kpi__delta kpi__delta--muted">Scheduled work</div></div>
+          <div class="kpi"><div class="kpi__top"><span class="kpi__label">Warnings</span>
+            <span class="kpi__icon kpi__icon--amber">${iconSvg('bolt')}</span></div>
+            <div class="kpi__value">${warnings.length}</div>
+            <div class="kpi__delta kpi__delta--muted">Latest stored CPU / memory above 85%</div></div>
         </div>
 
         <div class="dash-grid" style="grid-template-columns:1fr 1.2fr">
@@ -89,18 +95,26 @@ export async function adminMonitoringPage({ outlet }) {
             <span class="badge ${summary.offline ? 'badge--red' : summary.maintenance ? 'badge--amber' : 'badge--green'}">
               ${summary.offline ? 'Degraded' : summary.maintenance ? 'Monitoring' : 'Healthy'}
             </span>
-            <div class="status-banner__note">Last updated ${fmtDate(new Date().toISOString(), { withTime: true })}</div>
+            <div class="status-banner__note">Stored snapshot · loaded ${fmtDate(new Date().toISOString(), { withTime: true })}</div>
           </div>
         </div>
 
         <div class="dash-grid">
           <div class="card"><div class="card__head">
             <div><div class="card__title">Traffic and utilization</div>
-              <div class="card__sub">Aggregated throughput across devices (Mbps)</div></div></div>
+              <div class="card__sub">Aggregated throughput across devices (Mbps) from stored samples</div></div></div>
             <div class="card__body">
               ${traffic.length
-                ? groupedBarChart(traffic.map((t) => t.label),
-                    [{ label: 'Throughput', values: traffic.map((t) => t.value) }], { height: 200 })
+                ? `${groupedBarChart(traffic.map((t) => t.label),
+                    [{ label: 'Throughput', values: traffic.map((t) => t.value) }], { height: 200 })}
+                   <div class="kpi-grid" style="grid-template-columns:repeat(3,1fr);margin-top:12px">
+                     <div><div class="tiny muted">Avg latency (${esc(latest.label)})</div>
+                       <div class="strong">${latest.latency != null ? `${Math.round(latest.latency)} ms` : '—'}</div></div>
+                     <div><div class="tiny muted">Peak throughput</div>
+                       <div class="strong">${Math.max(...traffic.map((t) => Number(t.value) || 0))} Mbps</div></div>
+                     <div><div class="tiny muted">Packet loss</div>
+                       <div class="strong" title="No probe data is stored, so this cannot be shown">Not measured</div></div>
+                   </div>`
                 : '<div class="chart-empty">No telemetry recorded yet</div>'}
             </div></div>
 
@@ -124,17 +138,14 @@ export async function adminMonitoringPage({ outlet }) {
         <div class="dash-grid">
           <div class="card"><div class="card__head">
             <div><div class="card__title">Active alerts</div>
-              <div class="card__sub">Devices requiring attention</div></div></div>
+              <div class="card__sub">Offline / maintenance devices and stored-metric warnings</div></div>
+              <div class="card__actions">
+                <select class="select select--sm" id="alert-filter" aria-label="Filter alerts">
+                  <option value="">All alerts</option><option value="critical">Critical</option>
+                  <option value="high">Warnings</option><option value="medium">Maintenance</option>
+                </select></div></div>
             <div class="card__body">
-              ${alerts.length ? `<div class="alert-list">
-                ${alerts.map((a) => `<div class="alert-item alert-item--${a.severity === 'critical' ? 'critical' : 'medium'}">
-                  <span class="alert-item__dot" style="background:${a.severity === 'critical' ? 'var(--red-600)' : 'var(--amber-600)'}"></span>
-                  <div><div class="alert-item__title">${esc(a.title)}</div>
-                    <div class="alert-item__detail">${esc(a.detail)}</div></div>
-                </div>`).join('')}
-              </div>` : `<div class="alert-item alert-item--low">
-                <span class="alert-item__dot" style="background:var(--green-600)"></span>
-                <div class="alert-item__title">No active alerts</div></div>`}
+              <div id="alert-list">${alertListMarkup(alerts)}</div>
             </div></div>
 
           <div class="card"><div class="card__head">
@@ -154,9 +165,48 @@ export async function adminMonitoringPage({ outlet }) {
               </tr>`).join('') || '<tr><td colspan="4" class="muted center">No incidents</td></tr>'}</tbody>
             </table></div></div>
         </div>`;
+      body.querySelector('#alert-filter')?.addEventListener('change', (event) => {
+        const value = event.target.value;
+        body.querySelector('#alert-list').innerHTML = alertListMarkup(value ? alerts.filter((a) => a.severity === value) : alerts);
+        wireAlertActions(alerts);
+      });
+      wireAlertActions(alerts);
     } catch (err) {
       body.innerHTML = errorBlock(err.message);
     }
+  }
+
+  const SEVERITY_COLOR = { critical: 'var(--red-600)', high: 'var(--amber-600)', medium: 'var(--blue-600)', low: 'var(--text-400)' };
+  function alertListMarkup(list) {
+    return list.length ? `<div class="alert-list">
+      ${list.map((a) => `<div class="alert-item alert-item--${a.severity === 'critical' ? 'critical' : 'medium'}" data-alert>
+        <span class="alert-item__dot" style="background:${SEVERITY_COLOR[a.severity] ?? SEVERITY_COLOR.low}"></span>
+        <div class="flex-1"><div class="alert-item__title">${esc(a.title)}
+          <span class="badge ${a.kind === 'metric' ? 'badge--amber' : a.severity === 'critical' ? 'badge--red' : 'badge--blue'}">${a.kind === 'metric' ? 'warning' : esc(a.severity)}</span></div>
+          <div class="alert-item__detail">${esc(a.detail ?? '')}${a.kind === 'metric' ? ' · from stored metrics' : ''}</div></div>
+        <button type="button" class="btn btn--ghost btn--xs" data-incident-from-alert='${esc(JSON.stringify({ title: a.title, description: a.detail ?? '', deviceId: a.deviceId ?? null, location: a.location ?? '', severity: a.severity }))}'>
+          ${iconSvg('alert')} Create incident</button>
+      </div>`).join('')}
+    </div>` : `<div class="alert-item alert-item--low">
+      <span class="alert-item__dot" style="background:var(--green-600)"></span>
+      <div class="alert-item__title">No active alerts</div></div>`;
+  }
+
+  /**
+   * "Create incident" raises an incident from an alert. It always asks for
+   * confirmation — incidents are never generated automatically from stored
+   * samples — and the resulting incident is marked as alert-sourced.
+   */
+  function wireAlertActions() {
+    body.querySelectorAll('[data-incident-from-alert]').forEach((button) => button.addEventListener('click', async () => {
+      const prefill = JSON.parse(button.dataset.incidentFromAlert);
+      if (!(await confirmDialog({ title: 'Create incident from this alert?', message: `“${prefill.title}” will be reported as a ${prefill.severity} incident.`, confirmLabel: 'Create incident' }))) return;
+      try {
+        await api.post('/admin/incidents', { ...prefill, source: 'alert' });
+        toast('Incident created from alert.', 'success');
+        load();
+      } catch (err) { toast(err.message, 'error'); }
+    }));
   }
 
   outlet.querySelector('#refresh').addEventListener('click', () => {

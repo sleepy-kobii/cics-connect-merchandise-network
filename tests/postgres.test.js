@@ -42,11 +42,20 @@ if (!DB_URL.startsWith('postgres')) {
 const pool = new pg.Pool({ connectionString: DB_URL, max: 4 });
 const q = async (sql, params = []) => (await pool.query(sql, params)).rows;
 
+// Every sign-in must declare the portal it is for (expectedRole). The seeded
+// staff accounts are listed here; every other seeded account is a student.
+const ROLE_OF = {
+  'ana.delacruz@cics.edu.ph': 'super_admin',
+  'carlos.mendez@cics.edu.ph': 'admin',
+  'marco.alvarez@cics.edu.ph': 'admin',
+};
+const roleFor = (identifier) => ROLE_OF[identifier] ?? 'student';
+
 async function login(identifier) {
   const res = await fetch(`${BASE}/api/auth/login`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ identifier, password: PASSWORD }),
+    body: JSON.stringify({ identifier, password: PASSWORD, expectedRole: roleFor(identifier) }),
   });
   const json = await res.json();
   if (!json.success) throw new Error(`login failed for ${identifier}: ${JSON.stringify(json.error)}`);
@@ -61,12 +70,23 @@ async function addToCart(token, variantId, quantity) {
   });
 }
 
+// Resolve an active pickup location instead of assuming id 1 — identity
+// sequences survive a re-seed, so a hard-coded id is not stable.
+let pickupLocationId = null;
+async function resolvePickupLocation() {
+  if (pickupLocationId) return pickupLocationId;
+  const rows = await q("SELECT id FROM pickup_locations WHERE status = 'active' ORDER BY id LIMIT 1");
+  pickupLocationId = rows[0]?.id ?? null;
+  return pickupLocationId;
+}
+
 async function checkout(token, label) {
+  const locationId = await resolvePickupLocation();
   const res = await fetch(`${BASE}/api/orders`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
     body: JSON.stringify({
-      pickupLocationId: 1,
+      pickupLocationId: locationId,
       contactName: label,
       contactEmail: `${label.toLowerCase()}@cics.edu.ph`,
       contactMobile: '09171234567',

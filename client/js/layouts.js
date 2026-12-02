@@ -13,15 +13,18 @@ const ADMIN_LINKS = [
   { href: '/admin', label: 'Dashboard', icon: 'grid', match: (p) => p === '/admin' },
   { href: '/admin/merchandise', label: 'Merchandise', icon: 'tag', match: (p) => p.startsWith('/admin/merchandise') },
   { href: '/admin/orders', label: 'Orders', icon: 'receipt', match: (p) => p.startsWith('/admin/orders') },
+  { href: '/admin/pickup', label: 'Pickup locations', icon: 'pin', match: (p) => p.startsWith('/admin/pickup') },
   { href: '/admin/inventory', label: 'Inventory', icon: 'box', match: (p) => p.startsWith('/admin/inventory') },
   { href: '/admin/organizations', label: 'Organizations', icon: 'org', superOnly: true, match: (p) => p.startsWith('/admin/organizations') },
   { href: '/admin/network/monitoring', superOnly: true, label: 'Network Monitoring', icon: 'activity', match: (p) => p === '/admin/network/monitoring' },
   { href: '/admin/network/devices', superOnly: true, label: 'Network Devices', icon: 'router', match: (p) => p.startsWith('/admin/network/devices') },
   { href: '/admin/network/ip-addresses', superOnly: true, label: 'IP Addresses', icon: 'globe', match: (p) => p.startsWith('/admin/network/ip-addresses') },
+  { href: '/admin/network/vlans', superOnly: true, label: 'VLANs', icon: 'network', match: (p) => p.startsWith('/admin/network/vlans') },
   { href: '/admin/network/topology', superOnly: true, label: 'Network Topology', icon: 'network', match: (p) => p.startsWith('/admin/network/topology') },
   { href: '/admin/network/incidents', superOnly: true, label: 'Network Incidents', icon: 'alert', match: (p) => p.startsWith('/admin/network/incidents'), badge: true },
   { href: '/admin/reports', label: 'Reports & Analytics', icon: 'chart', match: (p) => p.startsWith('/admin/reports') },
   { href: '/admin/users', label: 'Users', icon: 'users', match: (p) => p.startsWith('/admin/users'), superOnly: true },
+  { href: '/admin/activity', label: 'Activity log', icon: 'clock', match: (p) => p.startsWith('/admin/activity'), superOnly: true },
   { href: '/admin/settings', label: 'Settings', icon: 'settings', match: (p) => p.startsWith('/admin/settings') },
 ];
 
@@ -120,6 +123,18 @@ export async function adminLayout(contentMarkup, activeTitle = '') {
           </a>`).join('')}
       </nav>
       <div class="sidebar__foot">
+        <a class="sidebar__link" href="/catalog" data-link title="Open the storefront (catalog and cart)">
+          ${iconSvg('store', 'sidebar__icon')}
+          <span>Storefront</span>
+        </a>
+        <a class="sidebar__link" href="/orders" data-link title="Orders placed by this account">
+          ${iconSvg('receipt', 'sidebar__icon')}
+          <span>My Orders</span>
+        </a>
+        <a class="sidebar__link" href="/account" data-link title="Profile and password">
+          ${iconSvg('users', 'sidebar__icon')}
+          <span>Account</span>
+        </a>
         <div class="sidebar__user">
           <span class="avatar">${esc(initials(user?.fullName))}</span>
           <span style="min-width:0">
@@ -161,6 +176,8 @@ export function roleLabel(role) {
 }
 
 /* --------------------------------------------------- shared interactions */
+let documentListenersWired = false;
+
 export function wireLayoutEvents(root, { isAdmin = false } = {}) {
   // User menu
   const userToggle = root.querySelector('#user-toggle');
@@ -187,28 +204,30 @@ export function wireLayoutEvents(root, { isAdmin = false } = {}) {
     });
   }
 
-  // Close on any outside click. Clicks inside a menu must be left alone: a
-  // document listener fires after the target's own handler only when that
-  // handler does not stop propagation, and re-opening state must not be torn
-  // down mid-interaction.
-  document.addEventListener('click', (event) => {
-    if (event.target.closest('.dropdown__menu')) return;
-    closeAllMenus();
-  });
+  // Close on any outside click. These document-level listeners are registered
+  // ONCE per page load, not on every render: `wireLayoutEvents` runs each time a
+  // page renders, and re-adding anonymous document listeners there leaked one
+  // click handler and one keydown handler per navigation.
+  if (!documentListenersWired) {
+    documentListenersWired = true;
+    document.addEventListener('click', (event) => {
+      if (event.target.closest('.dropdown__menu')) return;
+      closeAllMenus();
+    });
+    // Escape closes an open menu and returns focus to the button that opened it,
+    // so a keyboard user is never stranded in a panel that has visually gone
+    // away. Outside-click alone left Escape doing nothing here.
+    document.addEventListener('keydown', (event) => {
+      if (event.key !== 'Escape') return;
+      const menu = document.querySelector('.dropdown__menu');
+      if (!menu) return;
+      const opener = menu.closest('.dropdown')?.querySelector('[aria-haspopup="true"]');
+      closeAllMenus();
+      opener?.focus();
+    });
+  }
   root.addEventListener('click', (event) => {
     if (!event.target.closest('.dropdown')) closeAllMenus();
-  });
-
-  // Escape closes an open menu and returns focus to the button that opened it,
-  // so a keyboard user is never stranded in a panel that has visually gone
-  // away. Outside-click alone left Escape doing nothing here.
-  document.addEventListener('keydown', (event) => {
-    if (event.key !== 'Escape') return;
-    const menu = root.querySelector('.dropdown__menu');
-    if (!menu) return;
-    const opener = menu.closest('.dropdown')?.querySelector('[aria-haspopup="true"]');
-    closeAllMenus();
-    opener?.focus();
   });
 
   // Logout
@@ -238,12 +257,18 @@ function closeAllMenus() {
 }
 
 function openUserMenu(dropdown, isAdmin) {
+  // Staff keep a path back to the storefront from EITHER shell: the admin
+  // console menu offers Storefront + My Orders, and the storefront menu offers
+  // Admin Console. Neither side permanently replaces the other.
+  const isStaff = ['admin', 'super_admin'].includes(auth.user?.role);
   const menu = h(`<div class="dropdown__menu">
     <div class="dropdown__head">${esc(auth.user?.email ?? '')}</div>
-    ${isAdmin ? '' : '<a class="dropdown__item" href="/orders" data-link>My Orders</a>'}
-    ${isAdmin ? '<a class="dropdown__item" href="/admin/settings" data-link>Settings</a>' : ''}
-    ${!isAdmin && ['admin', 'super_admin'].includes(auth.user?.role)
-      ? '<a class="dropdown__item" href="/admin" data-link>Admin Console</a>' : ''}
+    ${isAdmin
+      ? (isStaff ? '<a class="dropdown__item" href="/" data-link>Storefront</a>' : '')
+        + '<a class="dropdown__item" href="/orders" data-link>My Orders</a>'
+        + '<a class="dropdown__item" href="/admin/settings" data-link>Settings</a>'
+      : '<a class="dropdown__item" href="/orders" data-link>My Orders</a>'
+        + (isStaff ? '<a class="dropdown__item" href="/admin" data-link>Admin Console</a>' : '')}
     <a class="dropdown__item" href="/account" data-link>Account & password</a>
     <button class="dropdown__item" id="menu-logout" style="color:var(--red-600)">Sign out</button>
   </div>`);

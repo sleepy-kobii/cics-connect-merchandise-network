@@ -9,7 +9,7 @@ page.on('console', m => { if (m.type() === 'error') errs.push(m.text()); });
 
 await page.goto(`${BASE}/login`);
 const auth = await (await fetch(`${BASE}/api/auth/login`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
-  body: JSON.stringify({ identifier: 'carlos.mendez@cics.edu.ph', password: 'CicsConnect2024!' }) })).json();
+  body: JSON.stringify({ identifier: 'carlos.mendez@cics.edu.ph', password: 'CicsConnect2024!', expectedRole: 'admin' }) })).json();
 await page.evaluate(([t, u]) => { localStorage.setItem('cics.token', t); localStorage.setItem('cics.user', JSON.stringify(u)); }, [auth.data.token, auth.data.user]);
 
 // --- sidebar must not offer superadmin-only pages
@@ -46,7 +46,7 @@ check('regular admin redirected away from /admin/organizations', !page.url().end
 
 // --- superadmin still sees everything
 const sAuth = await (await fetch(`${BASE}/api/auth/login`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
-  body: JSON.stringify({ identifier: 'ana.delacruz@cics.edu.ph', password: 'CicsConnect2024!' }) })).json();
+  body: JSON.stringify({ identifier: 'ana.delacruz@cics.edu.ph', password: 'CicsConnect2024!', expectedRole: 'super_admin' }) })).json();
 await page.evaluate(([t, u]) => { localStorage.setItem('cics.token', t); localStorage.setItem('cics.user', JSON.stringify(u)); }, [sAuth.data.token, sAuth.data.user]);
 await page.goto(`${BASE}/admin`);
 await page.waitForTimeout(1400);

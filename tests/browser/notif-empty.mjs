@@ -14,7 +14,7 @@ clearAll();
 const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
 await page.goto(`${BASE}/login`);
 const auth = await (await fetch(`${BASE}/api/auth/login`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
-  body: JSON.stringify({ identifier: 'jamie.mendoza@cics.edu.ph', password: 'CicsConnect2024!' }) })).json();
+  body: JSON.stringify({ identifier: 'jamie.mendoza@cics.edu.ph', password: 'CicsConnect2024!', expectedRole: 'student' }) })).json();
 await page.evaluate(([t, u]) => { localStorage.setItem('cics.token', t); localStorage.setItem('cics.user', JSON.stringify(u)); }, [auth.data.token, auth.data.user]);
 await page.goto(`${BASE}/`);
 await page.waitForTimeout(1200);
